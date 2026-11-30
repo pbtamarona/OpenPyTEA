@@ -608,6 +608,19 @@ def test_default_depreciation_life_fits_usable_horizon():
     assert np.all(dep[:2] == 0)
 
 
+def test_depreciation_starts_with_production(test_plant):
+    # Default service start = first production year, not a fixed year 2
+    test_plant.capex_ramp = [0.2, 0.5, 0.2, 0.1]
+    test_plant.production_ramp = [0, 0, 0, 0, 0.4, 0.8]
+    test_plant.calculate_cash_flow()
+    dep = test_plant.depreciation_array[0]
+    assert np.all(dep[:4] == 0) and dep[4] > 0
+    # An explicit service_start_year still wins
+    test_plant.depreciation = {"service_start_year": 2}
+    test_plant.calculate_cash_flow()
+    assert test_plant.depreciation_array[0][2] > 0
+
+
 def test_user_depreciation_life_beyond_horizon_warns():
     from openpytea.plant import build_depreciation_array
 

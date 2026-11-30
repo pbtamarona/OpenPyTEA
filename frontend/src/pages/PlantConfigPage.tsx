@@ -272,6 +272,20 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
   const u = (field: keyof PlantConfig, value: unknown) =>
     setConfig((prev) => ({ ...prev, [field]: value }));
 
+  // Depreciation: only keys the user sets are stored; blank removes the key
+  // so the package default applies (an empty dict goes back to null).
+  const dep = (config.depreciation ?? {}) as Record<string, unknown>;
+  const depMethod = (dep.method as string) ?? "straight_line";
+  const setDep = (key: string, value: unknown) =>
+    setConfig((prev) => {
+      const d: Record<string, unknown> = { ...(prev.depreciation ?? {}) };
+      if (value === null || value === "") delete d[key];
+      else d[key] = value;
+      return { ...prev, depreciation: Object.keys(d).length ? d : null };
+    });
+  const depNum = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setDep(key, e.target.value === "" ? null : +e.target.value);
+
   // Additional CAPEX rows from either library form; an older unnamed list
   // gets "Additional CAPEX n" names, and every edit saves the named form
   // ({name: cost} / {name: year}). None left = no additional CAPEX.
@@ -574,6 +588,51 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
           <div className="form-group">
             <label>Working Capital (blank=auto)<HelpTip id="plant.working_capital" /></label>
             <input type="number" value={config.working_capital ?? ""} onChange={(e) => u("working_capital", e.target.value ? +e.target.value : null)} />
+          </div>
+        </div>
+      </div>
+
+      {/* Depreciation */}
+      <div className="card">
+        <h2>Depreciation<HelpTip id="plant.depreciation" /></h2>
+        <div className="form-grid">
+          <div className="form-group">
+            <label>Method</label>
+            <select value={depMethod} onChange={(e) => setDep("method", e.target.value === "straight_line" ? null : e.target.value)}>
+              <option value="straight_line">Straight line</option>
+              <option value="declining_balance">Declining balance</option>
+              <option value="macrs">MACRS (US)</option>
+            </select>
+          </div>
+          {depMethod !== "macrs" && (
+            <>
+              <div className="form-group">
+                <label>Life (years, blank=auto)</label>
+                <input type="number" min={1} placeholder={`min(15, lifetime − start)`} value={(dep.life as number) ?? ""} onChange={depNum("life")} />
+              </div>
+              <div className="form-group">
+                <label>Salvage Fraction (0-1)</label>
+                <input type="number" step="0.01" min={0} max={1} placeholder="0" value={(dep.salvage_fraction as number) ?? ""} onChange={depNum("salvage_fraction")} />
+              </div>
+            </>
+          )}
+          {depMethod === "declining_balance" && (
+            <div className="form-group">
+              <label>DB Factor (2 = 200% DDB)</label>
+              <input type="number" step="0.1" min={0} placeholder="2" value={(dep.db_factor as number) ?? ""} onChange={depNum("db_factor")} />
+            </div>
+          )}
+          {depMethod === "macrs" && (
+            <div className="form-group">
+              <label>MACRS Class (years)</label>
+              <select value={(dep.macrs_class as number) ?? 7} onChange={(e) => setDep("macrs_class", +e.target.value === 7 ? null : +e.target.value)}>
+                {[3, 5, 7, 10, 15, 20].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+          )}
+          <div className="form-group">
+            <label>Service Start Year (blank=first production year)</label>
+            <input type="number" min={0} step={1} placeholder="auto" value={(dep.service_start_year as number) ?? ""} onChange={depNum("service_start_year")} />
           </div>
         </div>
       </div>

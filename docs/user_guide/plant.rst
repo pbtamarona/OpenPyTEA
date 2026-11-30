@@ -813,6 +813,8 @@ Three methods are supported:
        }
    })
 
+Depreciation starts when the plant is placed in service. ``service_start_year`` (a 0-based year index) sets that year; if omitted, it is the first year with production above zero in ``production_ramp`` (year 2 with the default ramp), including ramp-up years below full capacity. When ``life`` is omitted it defaults to ``min(15, project_lifetime - service_start_year)``.
+
 .. note::
 
    Only the fixed capital investment is depreciated, spread over the

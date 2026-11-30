@@ -150,7 +150,7 @@ class Depreciation(TypedDict, total=False):
     salvage_fraction: float
     macrs_class: Literal[3, 5, 7, 10, 15, 20]
     convention: Literal["half_year"]
-    service_start_year: int
+    service_start_year: int | None
 
 
 class PlantConfig(TypedDict, total=False):
@@ -1545,6 +1545,9 @@ class Plant:
 
         # --- Depreciation (each sample has its own config) ---
         dep_cfg = getattr(self, "depreciation", None)
+        # Placed in service when the plant first produces (no production
+        # at all: n_years, i.e. nothing is depreciated)
+        first_prod = int(np.argmax(ramp > 0)) if np.any(ramp > 0) else n_years
         for i in range(n_samples):
             capex_dict = {
                 yr: frac * fixed_capital[i]
@@ -1555,6 +1558,7 @@ class Plant:
                     project_life=lifetime[i],
                     capex_by_year=capex_dict,
                     dep_cfg=dep_cfg,
+                    first_production_year=first_prod,
                 )
             )
 
@@ -2463,7 +2467,9 @@ _DEP_DEFAULTS = {
     "salvage_fraction": 0.0,  # of the initial cost (straight_line / DB)
     "macrs_class": 7,  # MACRS property class, a key of _MACRS_HALF_YEAR
     "convention": "half_year",  # MACRS convention (only half_year)
-    "service_start_year": 2,  # year index when the asset enters service
+    # year index when the asset enters service; None means the first year
+    # with production > 0 (2 when no production ramp is known)
+    "service_start_year": None,
 }
 
 
@@ -2716,7 +2722,7 @@ def _as_ramp(value, name):
 
 
 def _normalize_dep_config(
-    project_life: int, dep_cfg: Optional[dict]
+    project_life: int, dep_cfg: Optional[dict], first_production_year: int = 2
 ) -> SimpleNamespace:
     """
     Normalize and validate a depreciation configuration.
@@ -2731,6 +2737,8 @@ def _normalize_dep_config(
         dep_cfg (Optional[dict]): A dictionary containing depreciation
             configuration parameters. Keys should be :data:`_DEP_DEFAULTS`
             keys; others are ignored. If None, defaults are applied.
+        first_production_year (int): Used as service_start_year when the
+            configuration does not set one. Default: 2.
     Returns:
         SimpleNamespace: A validated depreciation configuration with every
             :data:`_DEP_DEFAULTS` key set as an attribute.
@@ -2752,6 +2760,8 @@ def _normalize_dep_config(
         **_DEP_DEFAULTS,
         **{k: v for k, v in (dep_cfg or {}).items() if k in _DEP_DEFAULTS},
     })
+    if cfg.service_start_year is None:
+        cfg.service_start_year = first_production_year
 
     # Sensible defaults: cap the default life at the usable horizon
     # (assets enter service at service_start_year) so the out-of-the-box
@@ -2956,6 +2966,7 @@ def build_depreciation_array(
     project_life: int,
     capex_by_year: Dict[int, float],
     dep_cfg: Optional[dict] = None,
+    first_production_year: int = 2,
 ) -> np.ndarray:
     """
     Build a depreciation schedule array over the project lifecycle.
@@ -2974,6 +2985,9 @@ def build_depreciation_array(
         salvage fraction, and method-specific parameters.
         If None, uses normalized default configuration.
         Default is None.
+    first_production_year : int, optional
+        Service start year used when dep_cfg does not set
+        ``service_start_year``. Default is 2.
     Returns
     -------
     np.ndarray
@@ -2992,7 +3006,7 @@ def build_depreciation_array(
         in service.
     - Zero amounts and expired horizons are skipped without error.
     """
-    cfg = _normalize_dep_config(project_life, dep_cfg)
+    cfg = _normalize_dep_config(project_life, dep_cfg, first_production_year)
     dep = np.zeros(project_life, dtype=float)
     expected_total = 0.0
     written_off_total = 0.0

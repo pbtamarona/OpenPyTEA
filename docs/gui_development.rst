@@ -283,7 +283,6 @@ which reads this format as a :ref:`multi-plant project file
 Known limitations
 -----------------
 
-- No editor for the depreciation method (the config key is kept).
 - Monte Carlo runs synchronously, so large sample counts block the API
   until they finish.
 - Form inputs are validated by the backend only (errors show in the error
