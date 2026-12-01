@@ -55,7 +55,7 @@
       "name": "HX-1",
       "param": 28.37,
       "process_type": "Fluids",
-      "category": "Heat Exchangers",
+      "category": "Heat exchangers",
       "type": "U-tube shell & tube",
       "material": "316 stainless steel"
     },
@@ -63,7 +63,7 @@
       "name": "COOLER-1",
       "param": 41.85,
       "process_type": "Fluids",
-      "category": "Heat Exchangers",
+      "category": "Heat exchangers",
       "type": "U-tube shell & tube",
       "material": "Carbon steel"
     },
@@ -71,7 +71,7 @@
       "name": "COOLER-2",
       "param": 26.21,
       "process_type": "Fluids",
-      "category": "Heat Exchangers",
+      "category": "Heat exchangers",
       "type": "U-tube shell & tube",
       "material": "Carbon steel"
     },
@@ -103,7 +103,7 @@
       "name": "PSA",
       "param": 1017.98,
       "process_type": "Fluids",
-      "category": "Adsorption & membrane separation",
+      "category": "Absorption, adsorption, & membrane separation",
       "type": "Pressure-swing adsorber",
       "material": "Carbon steel",
       "purchased_cost": 283266.07,

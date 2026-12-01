@@ -3,8 +3,8 @@
   "title": "Geothermal Power Plant",
   "description": "Geothermal ORC power generation, Netherlands (Case Study 3)",
   "equipment": [
-    {"name": "EVAP", "param": 150.1, "process_type": "Fluids", "category": "Heat Exchangers", "type": "Plate & frame", "material": "Carbon steel"},
-    {"name": "COND", "param": 625.3, "process_type": "Fluids", "category": "Heat Exchangers", "type": "Plate & frame", "material": "Carbon steel"},
+    {"name": "EVAP", "param": 150.1, "process_type": "Fluids", "category": "Heat exchangers", "type": "Plate & frame", "material": "Carbon steel"},
+    {"name": "COND", "param": 625.3, "process_type": "Fluids", "category": "Heat exchangers", "type": "Plate & frame", "material": "Carbon steel"},
     {"name": "PUMP", "param": 2640.6, "process_type": "Fluids", "category": "Pumps", "type": "Centrifugal", "material": "Carbon steel"},
     {"name": "TURB", "param": 952.9, "process_type": "Fluids", "category": "Turbines", "type": "Radial expander", "material": "Carbon steel"},
     {"name": "ESP", "process_type": "Fluids", "category": "Pumps", "type": "Submersible", "material": "Carbon steel", "num_units": 1, "purchased_cost": 1519067.61, "cost_year": 2024},

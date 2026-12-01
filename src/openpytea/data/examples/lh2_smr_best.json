@@ -31,7 +31,7 @@
       "name": "INT-1",
       "param": 170.63,
       "process_type": "Fluids",
-      "category": "Heat Exchangers",
+      "category": "Heat exchangers",
       "type": "U-tube shell & tube",
       "material": "Carbon steel"
     },
@@ -39,7 +39,7 @@
       "name": "INT-2",
       "param": 407.88,
       "process_type": "Fluids",
-      "category": "Heat Exchangers",
+      "category": "Heat exchangers",
       "type": "U-tube shell & tube",
       "material": "Carbon steel"
     },

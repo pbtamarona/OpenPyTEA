@@ -808,7 +808,7 @@ EQUIPMENT: a list of entries.
       param is the size in that correlation's units ([s1, s2] for 2-variable
       correlations).
   Known purchased cost:
-    {"name": "Stack", "process_type": "Fluids", "category": "Electrolysis",
+    {"name": "Stack", "process_type": "Fluids", "category": "Electrolyzers & fuel cells",
      "type": "Stack", "purchased_cost": 17194000, "cost_year": 2020}
   Optional: num_units, target_year (default 2024), material, and
   installation-factor overrides erection_factor, piping_factor,
