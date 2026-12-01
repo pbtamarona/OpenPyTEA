@@ -569,7 +569,10 @@ def _plants(plant_names):
 
 
 def _save_path(save_to, stem=None):
-    """``save_to`` as a path, with ``_<stem>`` added for multi-figure plots."""
+    """
+    ``save_to`` as a path, with ``_<stem>`` added for multi-figure plots.
+    Raises if the file already exists: the plot tools never overwrite.
+    """
     path = Path(save_to).expanduser()
     if path.suffix.lower() not in SAVE_FORMATS:
         raise ValueError(
@@ -577,35 +580,43 @@ def _save_path(save_to, stem=None):
         )
     if stem:
         path = path.with_name(f"{path.stem}_{stem}{path.suffix}")
+    if path.exists():
+        raise ValueError(f"{path} already exists; choose another name.")
     return path
 
 
-def _render(make_figures, save_to=None, dpi=200):
+def _render(make_figures, save_to=None, dpi=200, multi=False):
     """
     Draw the figures ``make_figures()`` returns (a list of ``(stem, fig)``)
     and return them as PNG bytes, plus the paths of the files saved when
     ``save_to`` is set (at 600 dpi for raster formats, as the library's
-    saved figures are).
+    saved figures are). Existing files are never overwritten: every target
+    name is checked before any file is written. Plots that may draw several
+    figures pass ``multi``; their names are known only once drawn.
     """
     import matplotlib.pyplot as plt
 
-    if save_to:
-        _save_path(save_to)  # check the extension before any work
+    if save_to and not multi:
+        _save_path(save_to)  # check the name before any work
     images, saved = [], []
     with _PLOT_LOCK:
         figures = make_figures()
         try:
+            paths = [
+                _save_path(save_to, stem if len(figures) > 1 else None)
+                for stem, _ in figures
+            ] if save_to else []
             for stem, fig in figures:
                 buf = BytesIO()
                 fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
                 images.append(buf.getvalue())
-                if save_to:
-                    path = _save_path(
-                        save_to, stem if len(figures) > 1 else None
-                    )
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    fig.savefig(path, dpi=600, bbox_inches="tight")
-                    saved.append(str(path.resolve()))
+            for path, (_, fig) in zip(paths, figures):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # "xb" fails rather than overwrite a file created meanwhile
+                with open(path, "xb") as f:
+                    fig.savefig(f, format=path.suffix[1:].lower(), dpi=600,
+                                bbox_inches="tight")
+                saved.append(str(path.resolve()))
         finally:
             for _, fig in figures:
                 plt.close(fig)
@@ -723,15 +734,14 @@ def _mc_result(plant_name, num_samples, random_seed):
 
 
 def plot_monte_carlo(plant_names, metric="LCOP", num_samples=None,
-                     random_seed=None, show_fit=True, save_to=None,
+                     random_seed=None, show_fit=False, save_to=None,
                      dpi=200):
     """
     Monte Carlo histogram of a metric, one plant or several overlaid. Uses
     each plant's last run_monte_carlo result unless num_samples is given
     (or the plant has none yet).
     """
-    from openpytea.plotting import (plot_monte_carlo as plot,
-                                    plot_multiple_monte_carlo)
+    from openpytea.plotting import plot_monte_carlo as plot
 
     metric = _metric(metric)
     if metric == "IRR":
@@ -749,13 +759,8 @@ def plot_monte_carlo(plant_names, metric="LCOP", num_samples=None,
     results = [_mc_result(p.name, num_samples, random_seed) for p in plants]
 
     def figures():
-        if len(results) == 1:
-            fig = plot(results[0], metric=metric, show_fit=show_fit,
-                       show=False)[0]
-        else:
-            fig = plot_multiple_monte_carlo(
-                results, metric=metric, show_fit=show_fit, show=False
-            )[0]
+        data = results[0] if len(results) == 1 else results
+        fig = plot(data, metric=metric, show_fit=show_fit, show=False)[0]
         return [(f"monte_carlo_{metric.lower()}", fig)]
 
     images, saved = _render(figures, save_to, dpi)
@@ -789,7 +794,7 @@ def plot_monte_carlo_inputs(plant_name, category="both", num_samples=None,
             if fig is not None
         ]
 
-    images, saved = _render(figures, save_to, dpi)
+    images, saved = _render(figures, save_to, dpi, multi=True)
     if not images:
         raise ValueError(f"No {category} inputs were sampled.")
     return _plot_result(images, saved, plot="monte_carlo_inputs",
@@ -855,7 +860,8 @@ the main product (LCOP), NPV, IRR and payback; then run_sensitivity,
 run_tornado or run_monte_carlo on it by plant name. The plot_* tools draw
 the library's figures (cost breakdowns, cash flow, sensitivity, tornado,
 Monte Carlo) as images, for one plant or several to compare, and can save
-them to a file (save_to). To change a plant,
+them to a file (save_to; an existing file is never overwritten, so
+use a new name). To change a plant,
 fetch its inputs with get_plant_config, edit them and call evaluate_plant
 again. Fractions (rates, utilization, plus_minus_value) are 0-1, e.g. 0.2
 for +/-20%. Report the currency and the unit basis with any number.
@@ -1083,7 +1089,9 @@ def build_server():
     SaveTo = Annotated[str | None, Field(
         description="Also save the figure to this file (.png, .pdf, .svg, "
                     ".jpg or .eps; raster formats at 600 dpi). Absolute "
-                    "path, or relative to the server's working directory."
+                    "path, or relative to the server's working directory. "
+                    "An existing file is never overwritten: the call fails "
+                    "and nothing is saved, so pick a new name."
     )]
     Dpi = Annotated[int, Field(
         ge=50, le=600, description="Resolution of the returned image.")]
@@ -1093,7 +1101,7 @@ def build_server():
                     "out to reuse the plant's last run_monte_carlo result.",
     )]
 
-    @tool(read_only, image=True)
+    @tool(computes, image=True)
     def plot_costs_(
         plant_names: PlantNames,
         breakdown: Literal["direct_costs", "fixed_capital", "fixed_opex",
@@ -1113,14 +1121,14 @@ def build_server():
         return plot_costs(plant_names, breakdown, pct, by_category,
                           save_to, dpi)
 
-    @tool(read_only, image=True)
+    @tool(computes, image=True)
     def plot_cash_flow_(
         plant_names: PlantNames, save_to: SaveTo = None, dpi: Dpi = 200,
     ):
         """Cumulative cash flow diagram over the project lifetime."""
         return plot_cash_flow(plant_names, save_to, dpi)
 
-    @tool(read_only, image=True)
+    @tool(computes, image=True)
     def plot_sensitivity_(
         plant_names: PlantNames,
         parameter: Annotated[str, Field(
@@ -1141,7 +1149,7 @@ def build_server():
                                 metric, n_points, x_axis, additional_capex,
                                 save_to, dpi)
 
-    @tool(read_only, image=True)
+    @tool(computes, image=True)
     def plot_tornado_(
         plant_name: PlantName,
         plus_minus_value: Fraction = 0.2,
@@ -1165,7 +1173,9 @@ def build_server():
             description="With num_samples, for reproducible results.")
         ] = None,
         show_fit: Annotated[bool, Field(
-            description="Overlay a fitted normal distribution.")] = True,
+            description="Overlay a fitted normal distribution (off by "
+                        "default: Monte Carlo results are often skewed).")
+        ] = False,
         save_to: SaveTo = None,
         dpi: Dpi = 200,
     ):

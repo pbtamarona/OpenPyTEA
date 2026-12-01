@@ -203,6 +203,47 @@ def test_monte_carlo_plots_reuse_last_run(tmp_path):
         m.plot_monte_carlo([name], "IRR")
 
 
+def test_save_never_overwrites(tmp_path):
+    name = m.load_example("h2_smr")["plant_name"]
+    target = tmp_path / "tornado.png"
+    target.write_bytes(b"keep me")
+    with pytest.raises(ValueError, match="already exists"):
+        m.plot_tornado(name, save_to=str(target), dpi=60)
+    assert target.read_bytes() == b"keep me"
+
+
+def test_multi_figure_save_checks_every_name_first(tmp_path):
+    name = m.load_example("h2_smr")["plant_name"]
+    m.run_monte_carlo(name, num_samples=300, random_seed=1)
+    # "process" is written first, so a clash on "economic" must stop it too
+    taken = tmp_path / "inputs_economic.png"
+    taken.write_bytes(b"keep me")
+    with pytest.raises(ValueError, match="already exists"):
+        m.plot_monte_carlo_inputs(name, save_to=str(tmp_path / "inputs.png"),
+                                  dpi=60)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [taken.name]
+    assert taken.read_bytes() == b"keep me"
+
+
+def test_plot_tools_that_save_are_not_read_only():
+    pytest.importorskip("mcp.server.mcpserver")
+    from mcp import Client
+
+    async def run():
+        async with Client(m.build_server()) as client:
+            tools = (await client.list_tools()).tools
+        savers = [t for t in tools
+                  if "save_to" in t.input_schema.get("properties", {})]
+        assert {t.name for t in savers} >= {
+            "plot_costs", "plot_cash_flow", "plot_sensitivity",
+            "plot_tornado", "plot_monte_carlo", "plot_monte_carlo_inputs",
+        }
+        for t in savers:
+            assert t.annotations and not t.annotations.read_only_hint, t.name
+
+    asyncio.run(run())
+
+
 def test_monte_carlo_plot_needs_prices():
     example = m.get_example("h2_electrolysis")
     for product in example["plant"]["plant_products"].values():

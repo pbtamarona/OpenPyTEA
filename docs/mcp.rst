@@ -82,7 +82,10 @@ These draw the library's own figures (the ones ``run_tea``, the
 images the assistant can show you. Every plot tool also takes
 ``save_to``, a file path ending in ``.png``, ``.pdf``, ``.svg``, ``.jpg``
 or ``.eps``, to save the figure (raster formats at 600 dpi), e.g. for a
-report.
+report. An existing file is never overwritten: the call fails without
+saving anything and the assistant picks another name. Because they can
+write files, the plot tools aren't marked read-only, so your client may
+ask before running them.
 
 .. list-table::
    :header-rows: 1
