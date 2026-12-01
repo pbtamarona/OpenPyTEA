@@ -1,5 +1,5 @@
 import pytest
-from openpytea import Equipment
+from openpytea import CompositeEquipment, Equipment, equipment_options
 
 
 def test_equipment_fixture_objects(test_equipment):
@@ -109,3 +109,178 @@ def test_renamed_category_still_accepted():
         old = Equipment(category="compressors & blowers", **kwargs)
     assert old.category == new.category
     assert old.purchased_cost == new.purchased_cost
+
+
+@pytest.mark.parametrize("kwargs, error, match", [
+    # fuzzy match on a category
+    ({"category": "Reactor"}, KeyError, "Did you mean 'Reactors'"),
+    ({"category": "Compressors, fans and blowers"}, KeyError,
+     "Did you mean 'Compressors, fans, & blowers'"),
+    # types are suggested only from within the given category
+    ({"category": "Pumps", "type": "centrifugal pump"}, KeyError,
+     "type 'centrifugal pump' for category 'Pumps'. Did you mean 'Centrifugal'"),
+    # a partial word matches by substring
+    ({"category": "Pumps", "type": "gear"}, KeyError,
+     "Did you mean 'External gear'"),
+    # nothing close: point to the lookup
+    ({"category": "Pumps", "type": "zzz"}, KeyError,
+     r"See openpytea.equipment_options\('Pumps'\)"),
+    ({"category": "zzz"}, KeyError, r"See openpytea.equipment_options\(\)"),
+    ({"category": "Pumps", "type": "Centrifugal", "process_type": "Fluid"},
+     ValueError, "process_type 'Fluid'. Did you mean 'Fluids'"),
+    ({"category": "Pumps", "type": "Centrifugal", "material": "304 stainless"},
+     ValueError, "Did you mean '304 stainless steel'"),
+])
+def test_unknown_names_suggest_valid_ones(kwargs, error, match):
+    kwargs = {"name": "X", "param": 10, "process_type": "Fluids", **kwargs}
+    with pytest.raises(error, match=match):
+        Equipment(**kwargs)
+
+
+def test_composite_unknown_names_suggest_valid_ones():
+    with pytest.raises(ValueError, match="Did you mean 'Fluids'"):
+        CompositeEquipment(name="X", process_type="Fluid", components=[])
+    with pytest.raises(ValueError, match="Did you mean 'composite'"):
+        CompositeEquipment(name="X", process_type="Fluids",
+                           installation="composit", components=[])
+
+
+def test_equipment_options():
+    categories = equipment_options()
+    assert "Pumps" in categories and categories == sorted(categories)
+
+    pumps = equipment_options("pumps")  # case-insensitive
+    assert "Centrifugal" in pumps["type"].tolist()
+    assert {"units", "s_lower", "s_upper", "default material"} <= set(pumps)
+
+    # a listed type and its size range can be used as-is
+    row = pumps.iloc[0]
+    eq = Equipment(name="P", param=row["s_lower"], process_type="Fluids",
+                   category="Pumps", type=row["type"])
+    assert eq.purchased_cost > 0
+
+    with pytest.raises(KeyError, match="Did you mean 'Reactors'"):
+        equipment_options("Reactor")
+
+
+def test_literal_hints_match_the_data():
+    from typing import get_args
+    from openpytea import Category, EquipmentType, Material, ProcessType
+    from openpytea.equipment import CostCorrelationDB
+
+    # A failure here means the CSV or a factor table changed: update the
+    # Literal in equipment.py to match
+    db = CostCorrelationDB().df
+    assert set(get_args(ProcessType)) == set(Equipment.process_factors)
+    assert set(get_args(Category)) == set(equipment_options())
+    types = get_args(EquipmentType)
+    assert len(types) == len(set(types))  # each name listed once
+    assert set(types) == set(db["type"].dropna())
+    defaults = db["default material"].dropna().str.strip()
+    expected = (set(Equipment.material_factors) | set(defaults)) - {"n.a."}
+    assert set(get_args(Material)) == expected
+
+
+def test_old_cost_func_key_spelling_still_resolves():
+    kw = dict(name="P", param=1000, process_type="Fluids", category="Pumps")
+    new = Equipment(cost_func="centrifugal_1-stage_3600_vsc_seider_2013", **kw)
+    with pytest.warns(DeprecationWarning, match="renamed"):
+        old = Equipment(cost_func="centrifugal_1-stage_3600_VSC_seider_2013", **kw)
+    assert old.purchased_cost == new.purchased_cost
+
+
+def test_old_vsc_key_maps_to_hsc():
+    kw = dict(name="P", param=1000, process_type="Fluids", category="Pumps")
+    new = Equipment(cost_func="centrifugal_2-stage_3600_hsc_seider_2013", **kw)
+    with pytest.warns(DeprecationWarning, match="hsc"):
+        old = Equipment(cost_func="centrifugal_2-stage_3600_VSC_seider_2013", **kw)
+    assert old.purchased_cost == new.purchased_cost
+
+
+def test_old_type_spelling_with_extra_whitespace_still_matches():
+    kw = dict(name="T", param=10, process_type="Fluids",
+              category="Packings & adsorbents")
+    new = Equipment(type="Pall rings, carbon steel, 1 in.", **kw)
+    old = Equipment(type="Pall rings, carbon steel, 1 in. ", **kw)
+    assert old.purchased_cost == new.purchased_cost
+
+
+def test_old_key_year_maps_to_cost_year():
+    with pytest.warns(DeprecationWarning, match="propeller_fan_seider_2013"):
+        Equipment(name="F", param=5000, process_type="Fluids",
+                  category="Compressors, fans, & blowers",
+                  cost_func="propeller_fan_seider_2023")
+
+
+@pytest.mark.parametrize(
+    "old", ["Adsorption & membrane separation", "Gas separation", "CO2 capture"]
+)
+def test_merged_categories_still_work(old):
+    new = "Absorption, adsorption, & membrane separation"
+    with pytest.warns(FutureWarning, match="renamed"):
+        options = equipment_options(old)
+    assert options.equals(equipment_options(new))
+    with pytest.warns(FutureWarning):
+        eq = Equipment("RO", 1, "Fluids", old, "Reverse osmosis, brackish water")
+    assert eq.category == new
+
+
+def test_old_cfb_chp_type_still_works():
+    new = "Circulating fluidized bed (CFB), combined heat & power (CHP)"
+    ref = Equipment("CHP", 2, "Fluids", "Boilers, heaters, & furnaces", new)
+    with pytest.warns(FutureWarning, match="renamed"):
+        old = Equipment("CHP", 2, "Fluids", "Boilers, heaters, & furnaces", "CFB CHP")
+    assert old.type == new
+    assert old.purchased_cost == ref.purchased_cost
+
+
+def test_biomass_combustion_merged_into_boilers():
+    new = "Circulating fluidized bed (CFB), combined heat & power (CHP)"
+    ref = Equipment("CHP", 2, "Fluids", "Boilers, heaters, & furnaces", new)
+    with pytest.warns(FutureWarning, match="renamed"):
+        old = Equipment("CHP", 2, "Fluids", "Biomass combustion", new)
+    assert old.category == "Boilers, heaters, & furnaces"
+    assert old.purchased_cost == ref.purchased_cost
+
+
+def test_electrolysis_renamed_to_electrolyzers_and_fuel_cells():
+    new = "Electrolyzers & fuel cells"
+    ref = Equipment("EL", 10, "Fluids", new, "Electrolyzer (PEM / alkaline)")
+    with pytest.warns(FutureWarning, match="renamed"):
+        old = Equipment("EL", 10, "Fluids", "Electrolysis",
+                        "Electrolyzer (PEM / alkaline)")
+    assert old.category == new
+    assert old.purchased_cost == ref.purchased_cost
+
+
+# The first CSV row matching a category and type is its default correlation,
+# so re-sorting the CSV silently switches these (often to other units)
+@pytest.mark.parametrize("category, type, key", [
+    ("Boilers, heaters, & furnaces", "Hot water heater",
+     "hot_water_heater_turton_2001"),
+    ("Boilers, heaters, & furnaces", "Pyrolysis furnace",
+     "pyrolysis_furnace_turton_2001"),
+    ("Boilers, heaters, & furnaces", "Reformer furnace",
+     "reformer_furnace_turton_2001"),
+    ("Boilers, heaters, & furnaces", "Steam boiler", "steam_boiler_turton_2001"),
+    ("Conveyors", "Belt", "belt_conveyor_turton_2001"),
+    ("Conveyors", "Pneumatic", "pneumatic_conveyor_turton_2001"),
+    ("Conveyors", "Screw", "screw_conveyor_turton_2001"),
+    ("Dryers", "Drum", "drum_dryer_turton_2001"),
+    ("Dust collectors", "Electrostatic precipitator",
+     "electrostatic_precipitator_turton_2001"),
+    ("Evaporators", "Falling film", "falling_film_evaporator_turton_2001"),
+    ("Filters", "Plate & frame", "plate_n_frame_filter_towler_2010"),
+    ("Heat exchangers", "Plate & frame", "plate_frame_hx_towler_2010"),
+    ("Heat exchangers", "Spiral plate", "spiral_plate_hx_turton_2001"),
+    ("Heat exchangers", "Spiral tube", "spiral_tube_hx_turton_2001"),
+    ("Motors & generators", "Internal combustion engine",
+     "internal_combustion_engine_turton_2001"),
+    ("Trays", "Bubble-cap", "bubble_cap_tray_towler_2010"),
+    ("Trays", "Sieve", "sieve_tray_towler_2010"),
+    ("Trays", "Valve", "valve_tray_towler_2010"),
+    ("Turbines", "Gas turbine", "gas_turbine_turton_2001"),
+])
+def test_default_correlation_per_category_type(category, type, key):
+    from openpytea.equipment import CostCorrelationDB
+    assert CostCorrelationDB().key_for_category_type(category, type) == key

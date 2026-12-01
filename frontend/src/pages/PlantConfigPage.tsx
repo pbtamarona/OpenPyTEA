@@ -5,6 +5,8 @@ import type { PlantConfig, DependencyBlock, UncertaintyBlock, ProjectOverview } 
 import UncertaintyEditor, { DISTRIBUTIONS, paramSummary } from "../components/UncertaintyEditor";
 import HelpTip from "../components/HelpTip";
 import { openJsonFile, saveJsonFile } from "../jsonFiles";
+import { nameLabel } from "../format";
+import NumberInput from "../components/NumberInput";
 
 // ── Parameter dependencies (3.0 dependency DAG) ────────────────────
 // A dependency ties one parameter to others: dependent = Σ weight·parent
@@ -24,9 +26,12 @@ interface DepRule {
   noise: number | null;                        // MC-only additive noise on the DAG-implied mean
 }
 
+/** One additional CAPEX entry, as edited in the table */
+interface CapexRow { name: string; cost: number; year: number }
+
 const refLabel = (ref: string) => {
   const [kind, name] = ref.split(":");
-  return `${name} (${kind})`;
+  return `${nameLabel(name)} (${kind})`;
 };
 
 const allNodeRefs = (config: PlantConfig): string[] => [
@@ -267,25 +272,41 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
   const u = (field: keyof PlantConfig, value: unknown) =>
     setConfig((prev) => ({ ...prev, [field]: value }));
 
-  // Additional CAPEX is two matching lists in the library: set (or, with a
-  // null cost, remove) entry i of both; none left = no additional CAPEX
-  const setAdditionalCapex = (i: number, cost: number | null, year: number | null) =>
+  // Depreciation: only keys the user sets are stored; blank removes the key
+  // so the package default applies (an empty dict goes back to null).
+  const dep = (config.depreciation ?? {}) as Record<string, unknown>;
+  const depMethod = (dep.method as string) ?? "straight_line";
+  const setDep = (key: string, value: unknown) =>
     setConfig((prev) => {
-      const costs = [...(prev.additional_capex_cost ?? [])];
-      const years = [...(prev.additional_capex_years ?? [])];
-      if (cost === null || year === null) {
-        costs.splice(i, 1);
-        years.splice(i, 1);
-      } else {
-        costs[i] = cost;
-        years[i] = year;
-      }
-      return {
-        ...prev,
-        additional_capex_cost: costs.length ? costs : null,
-        additional_capex_years: costs.length ? years : null,
-      };
+      const d: Record<string, unknown> = { ...(prev.depreciation ?? {}) };
+      if (value === null || value === "") delete d[key];
+      else d[key] = value;
+      return { ...prev, depreciation: Object.keys(d).length ? d : null };
     });
+  const depNum = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setDep(key, e.target.value === "" ? null : +e.target.value);
+
+  // Additional CAPEX rows from either library form; an older unnamed list
+  // gets "Additional CAPEX n" names, and every edit saves the named form
+  // ({name: cost} / {name: year}). None left = no additional CAPEX.
+  const capexRows = (c: PlantConfig): CapexRow[] => {
+    const cost = c.additional_capex_cost ?? [];
+    const years = c.additional_capex_years;
+    const entries = Array.isArray(cost)
+      ? cost.map((v, i): [string, number] => [`Additional CAPEX ${i + 1}`, v])
+      : Object.entries(cost);
+    return entries.map(([name, v], i) => ({
+      name, cost: v,
+      year: (Array.isArray(years) ? years[i] : Array.isArray(cost) ? undefined : years?.[name]) ?? 1,
+    }));
+  };
+  const capex = capexRows(config);
+  const setCapexRows = (rows: CapexRow[]) =>
+    setConfig((prev) => ({
+      ...prev,
+      additional_capex_cost: rows.length ? Object.fromEntries(rows.map((r) => [r.name, r.cost])) : null,
+      additional_capex_years: rows.length ? Object.fromEntries(rows.map((r) => [r.name, r.year])) : null,
+    }));
 
   // Variable OPEX helpers
   const addVarOpex = () => {
@@ -517,7 +538,11 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
           </div>
           <div className="form-group">
             <label>Country<HelpTip id="plant.country" /></label>
-            <select value={config.country} onChange={(e) => { u("country", e.target.value); u("region", ""); }}>
+            <select value={config.country} onChange={(e) => {
+              const loc = locations[e.target.value];
+              u("country", e.target.value);
+              u("region", loc && typeof loc === "object" ? Object.keys(loc)[0] : "");
+            }}>
               {Object.keys(locations).map((c) => <option key={c}>{c}</option>)}
             </select>
           </div>
@@ -567,6 +592,51 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
         </div>
       </div>
 
+      {/* Depreciation */}
+      <div className="card">
+        <h2>Depreciation<HelpTip id="plant.depreciation" /></h2>
+        <div className="form-grid">
+          <div className="form-group">
+            <label>Method</label>
+            <select value={depMethod} onChange={(e) => setDep("method", e.target.value === "straight_line" ? null : e.target.value)}>
+              <option value="straight_line">Straight line</option>
+              <option value="declining_balance">Declining balance</option>
+              <option value="macrs">MACRS (US)</option>
+            </select>
+          </div>
+          {depMethod !== "macrs" && (
+            <>
+              <div className="form-group">
+                <label>Life (years, blank=auto)</label>
+                <input type="number" min={1} placeholder={`min(15, lifetime − start)`} value={(dep.life as number) ?? ""} onChange={depNum("life")} />
+              </div>
+              <div className="form-group">
+                <label>Salvage Fraction (0-1)</label>
+                <input type="number" step="0.01" min={0} max={1} placeholder="0" value={(dep.salvage_fraction as number) ?? ""} onChange={depNum("salvage_fraction")} />
+              </div>
+            </>
+          )}
+          {depMethod === "declining_balance" && (
+            <div className="form-group">
+              <label>DB Factor (2 = 200% DDB)</label>
+              <input type="number" step="0.1" min={0} placeholder="2" value={(dep.db_factor as number) ?? ""} onChange={depNum("db_factor")} />
+            </div>
+          )}
+          {depMethod === "macrs" && (
+            <div className="form-group">
+              <label>MACRS Class (years)</label>
+              <select value={(dep.macrs_class as number) ?? 7} onChange={(e) => setDep("macrs_class", +e.target.value === 7 ? null : +e.target.value)}>
+                {[3, 5, 7, 10, 15, 20].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+          )}
+          <div className="form-group">
+            <label>Service Start Year (blank=first production year)</label>
+            <input type="number" min={0} step={1} placeholder="auto" value={(dep.service_start_year as number) ?? ""} onChange={depNum("service_start_year")} />
+          </div>
+        </div>
+      </div>
+
       {/* Labor */}
       <div className="card">
         <h2>Labor & Operations</h2>
@@ -606,36 +676,59 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
       {/* Additional CAPEX */}
       <div className="card">
         <h2>Additional Capital Cost<HelpTip id="plant.additional_capex" /></h2>
-        {(config.additional_capex_cost ?? []).length === 0 ? (
+        {capex.length === 0 ? (
           <p style={{ color: "#868e96", fontSize: 13 }}>No additional capital costs. Add one-off investments during the project, such as an equipment replacement.</p>
         ) : (
           <table style={{ width: "auto" }}>
             <thead>
-              <tr><th>Cost ({config.currency})</th><th>Year</th><th></th></tr>
+              <tr><th>Name</th><th>Cost ({config.currency || "USD"})</th><th>Year</th><th></th></tr>
             </thead>
             <tbody>
-              {(config.additional_capex_cost ?? []).map((cost, i) => {
-                const year = config.additional_capex_years?.[i] ?? 1;
-                const outside = year < 1 || year > config.project_lifetime;
+              {capex.map((row, i) => {
+                const outside = row.year < 1 || row.year > config.project_lifetime;
+                const setRow = (patch: Partial<CapexRow>) => setCapexRows(capex.map((r, j) => (j === i ? { ...r, ...patch } : r)));
                 return (
-                  <tr key={i}>
-                    <td><input type="number" min={0} value={cost} onChange={(e) => setAdditionalCapex(i, +e.target.value, year)} style={{ width: 140 }} /></td>
+                  <tr key={`${i}:${row.name}`}>
+                    <td>
+                      {/* Names key the library dicts: committed on blur, and an
+                          empty or repeated name goes back to the previous one */}
+                      <input
+                        type="text" defaultValue={row.name} style={{ width: 200 }}
+                        title="A unique name, shown in the capital cost breakdown"
+                        onBlur={(e) => {
+                          const name = e.target.value.trim();
+                          if (!name || capex.some((r, j) => j !== i && r.name === name)) e.target.value = row.name;
+                          else if (name !== row.name) setRow({ name });
+                        }}
+                        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                      />
+                    </td>
+                    <td><NumberInput value={row.cost} onChange={(v) => setRow({ cost: v })} style={{ width: 140 }} /></td>
                     <td>
                       <input
-                        type="number" min={1} max={config.project_lifetime} step={1} value={year}
-                        onChange={(e) => setAdditionalCapex(i, cost, Math.round(+e.target.value))}
+                        type="number" min={1} max={config.project_lifetime} step={1} value={row.year}
+                        onChange={(e) => setRow({ year: Math.round(+e.target.value) })}
                         title={outside ? `Outside the project lifetime (1–${config.project_lifetime}), so it is ignored` : undefined}
                         style={{ width: 70, borderColor: outside ? "var(--error-text)" : undefined }}
                       />
                     </td>
-                    <td><button className="btn-danger" onClick={() => setAdditionalCapex(i, null, null)}>Remove</button></td>
+                    <td><button className="btn-danger" onClick={() => setCapexRows(capex.filter((_, j) => j !== i))}>Remove</button></td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         )}
-        <button className="btn-primary" style={{ marginTop: 12 }} onClick={() => setAdditionalCapex((config.additional_capex_cost ?? []).length, 0, config.project_lifetime)}>+ Add Cost</button>
+        <button
+          className="btn-primary" style={{ marginTop: 12 }}
+          onClick={() => {
+            let n = capex.length + 1;
+            while (capex.some((r) => r.name === `Additional CAPEX ${n}`)) n++;
+            setCapexRows([...capex, { name: `Additional CAPEX ${n}`, cost: 0, year: config.project_lifetime }]);
+          }}
+        >
+          + Add Cost
+        </button>
       </div>
 
       {/* Products */}
@@ -668,11 +761,11 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
                         style={{ width: 130 }}
                       />
                     ) : (
-                      <button className="value-edit" style={{ fontWeight: 700 }} title="Click to rename" onClick={() => { setEditingProductKey(key); setEditingProductName(key); }}>{key}</button>
+                      <button className="value-edit" style={{ fontWeight: 700 }} title="Click to rename" onClick={() => { setEditingProductKey(key); setEditingProductName(key); }}>{nameLabel(key)}</button>
                     )}
                   </td>
-                  <td><input type="number" value={val.production ?? 0} onChange={(e) => updateProduct(key, "production", +e.target.value)} style={{ width: 100 }} /></td>
-                  <td><input type="number" value={val.price ?? 0} onChange={(e) => updateProduct(key, "price", +e.target.value)} style={{ width: 80 }} /></td>
+                  <td><NumberInput value={val.production ?? 0} onChange={(v) => updateProduct(key, "production", v)} style={{ width: 100 }} /></td>
+                  <td><NumberInput value={val.price ?? 0} onChange={(v) => updateProduct(key, "price", v)} style={{ width: 80 }} /></td>
                   <td>
                     {uncertaintyPicker({ kind: "price", root: "plant_products", key }, val.price_uncertainty ?? legacyNormal(val))}
                   </td>
@@ -724,11 +817,11 @@ export default function PlantConfigPage({ setError, setNotice, markDirty, projec
                         style={{ width: 130 }}
                       />
                     ) : (
-                      <button className="value-edit" style={{ fontWeight: 700 }} title="Click to rename" onClick={() => { setEditingVarOpexKey(key); setEditingVarOpexName(key); }}>{key}</button>
+                      <button className="value-edit" style={{ fontWeight: 700 }} title="Click to rename" onClick={() => { setEditingVarOpexKey(key); setEditingVarOpexName(key); }}>{nameLabel(key)}</button>
                     )}
                   </td>
-                  <td><input type="number" value={val.consumption ?? 0} onChange={(e) => updateVarOpex(key, "consumption", +e.target.value)} style={{ width: 100 }} /></td>
-                  <td><input type="number" value={val.price ?? 0} onChange={(e) => updateVarOpex(key, "price", +e.target.value)} style={{ width: 80 }} /></td>
+                  <td><NumberInput value={val.consumption ?? 0} onChange={(v) => updateVarOpex(key, "consumption", v)} style={{ width: 100 }} /></td>
+                  <td><NumberInput value={val.price ?? 0} onChange={(v) => updateVarOpex(key, "price", v)} style={{ width: 80 }} /></td>
                   <td>
                     {uncertaintyPicker({ kind: "price", root: "variable_opex_inputs", key }, val.price_uncertainty ?? legacyNormal(val))}
                   </td>

@@ -19,7 +19,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from openpytea import Equipment, Plant  # noqa: E402
+from openpytea import Equipment, Plant, PlantConfig  # noqa: E402
 from openpytea.analysis import (  # noqa: E402
     cash_flow_data,
     direct_costs_data,
@@ -34,8 +34,8 @@ from openpytea.analysis import (  # noqa: E402
 from openpytea.plotting import (  # noqa: E402
     plot_cash_flow,
     plot_monte_carlo,
+    plot_monte_carlo_cumulative,
     plot_monte_carlo_inputs,
-    plot_multiple_monte_carlo,
     plot_sensitivity,
     plot_stacked_bar,
     plot_tornado,
@@ -66,12 +66,12 @@ def save(fig, name):
 # ----------------------------------------------------------------------
 hx = Equipment(
     name="HX-101", param=900, process_type="Fluids",
-    category="Heat Exchangers", type="U-tube shell & tube",
+    category="Heat exchangers", type="U-tube shell & tube",
     material="316 stainless steel",
 )
 comp1 = Equipment(
     name="Comp-1", process_type="Fluids", material="Carbon steel", param=1,
-    category="Compressors, fans, & Blowers", type="Compressor, centrifugal",
+    category="Compressors, fans, & blowers", type="Compressor, centrifugal",
     cost_func="co2_compressor_manzolini_2011",
 )
 comp2 = Equipment(
@@ -79,7 +79,7 @@ comp2 = Equipment(
     category="Compressors, fans, & blowers", type="Compressor, centrifugal",
 )
 
-config = {
+config: PlantConfig = {
     "plant_name": "Demo Plant",
     "process_type": "Fluids",
     "country": "United States",
@@ -264,6 +264,9 @@ mc_results = monte_carlo(demo_plant, num_samples=NUM_SAMPLES, batch_size=BATCH_S
 fig, _ = plot_monte_carlo(demo_plant, metric="LCOP", bins=30, figsize=FIGSIZE, show=False)
 save(fig, "monte_carlo_lcop")
 
+fig, _ = plot_monte_carlo_cumulative(demo_plant, metric="LCOP", figsize=FIGSIZE, show=False)
+save(fig, "monte_carlo_cumulative")
+
 fig_p, _, fig_e, _ = plot_monte_carlo_inputs(mc_results, bins=40, show=False)
 save(fig_p, "monte_carlo_inputs_process")
 save(fig_e, "monte_carlo_inputs_economic")
@@ -284,8 +287,11 @@ copy_plant.update_configuration({
 })
 monte_carlo(copy_plant, num_samples=NUM_SAMPLES, batch_size=BATCH_SIZE, random_seed=SEED)
 
-fig, _ = plot_multiple_monte_carlo(data_list=[demo_plant, copy_plant], metric="LCOP", bins=30, figsize=FIGSIZE, show=False)
+fig, _ = plot_monte_carlo([demo_plant, copy_plant], metric="LCOP", bins=30, figsize=FIGSIZE, show=False)
 save(fig, "monte_carlo_multiple")
+
+fig, _ = plot_monte_carlo_cumulative([demo_plant, copy_plant], metric="LCOP", figsize=FIGSIZE, show=False)
+save(fig, "monte_carlo_cumulative_multiple")
 
 # ----------------------------------------------------------------------
 # Dependencies (walkthrough Part 4)
@@ -370,12 +376,18 @@ save(fig, "dependency_scatter_natural_gas")
 
 # Deterministic analyses with vs. without dependencies
 independent_plant = deepcopy(demo_plant)
-independent_plant.update_configuration({"plant_name": "Demo Plant (no dependencies)"})
-for props in independent_plant.variable_opex_inputs.values():
-    props.pop("consumption_dependency", None)
-for props in independent_plant.plant_products.values():
-    props.pop("production_dependency", None)
-independent_plant.project_uncertainties["fixed_capital_factor"].pop("dependency", None)
+independent_plant.update_configuration({
+    "plant_name": "Demo Plant (no dependencies)",
+    "variable_opex_inputs": {
+        name: {"consumption_dependency": None}
+        for name in demo_plant.variable_opex_inputs
+    },
+    "plant_products": {
+        name: {"production_dependency": None}
+        for name in demo_plant.plant_products
+    },
+    "project_uncertainties": {"fixed_capital_factor": {"dependency": None}},
+})
 
 TORNADO_TALL = (FIGSIZE[0], 3.4)
 fig, _ = plot_tornado(

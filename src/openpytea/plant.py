@@ -4,12 +4,196 @@ import warnings
 import numpy as np
 import pandas as pd
 from copy import deepcopy
+from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Literal, Optional, TypedDict
 from scipy.optimize import root_scalar
+
+from openpytea.equipment import CompositeEquipment, Equipment
 
 # Operator wage [currency/h] used when operator_hourly_rate sets no "rate"
 DEFAULT_OPERATOR_HOURLY_RATE = 38.11
+
+
+# ----------------------------------------------------------------------
+# Configuration types: annotate a config as ``config: PlantConfig = {...}``
+# and IDEs complete its keys and values and flag typos. They only describe
+# the dict; Plant still accepts any plain dict at runtime. Every key is
+# optional (total=False), and values allow None because None removes a
+# nested key in update_configuration.
+# ----------------------------------------------------------------------
+
+# A scalar, or an array of scenario values
+Number = float | Sequence[float] | np.ndarray
+
+Country = Literal[
+    "United States", "Canada", "Mexico", "Brazil", "China", "Japan",
+    "Southeast Asia", "Australia", "India", "Middle East", "France",
+    "Germany", "Italy", "Netherlands", "Russia", "United Kingdom",
+]
+# All regions; which ones are valid depends on the country
+Region = Literal[
+    "Gulf Coast", "East Coast", "West Coast", "Midwest",  # United States
+    "Ontario", "Fort McMurray",                           # Canada
+    "imported", "indigenous",                             # China
+]
+
+
+class Dependency(TypedDict, total=False):
+    """Makes a quantity follow others.
+
+    Example: ``{"depends_on": {"production:methanol": 9.3}}``.
+    """
+    depends_on: dict[str, float]
+    offset: float
+
+
+class Uncertainty(TypedDict, total=False):
+    """Monte Carlo distribution of one input."""
+    dist_id: int
+    std: float
+    min: float
+    max: float
+    loc: float
+    mean: float
+    scale: float
+    shape: float | Sequence[float]
+    minimum: float
+    maximum: float
+    noise: float
+    dependency: Dependency | None
+
+
+class OpexInput(TypedDict, total=False):
+    """One ``variable_opex_inputs`` entry."""
+    consumption: Number
+    price: Number
+    consumption_uncertainty: Uncertainty | None
+    price_uncertainty: Uncertainty | None
+    consumption_dependency: Dependency | None
+
+
+class ProductInput(TypedDict, total=False):
+    """One ``plant_products`` entry; the first product is the main one."""
+    production: Number
+    price: Number
+    production_uncertainty: Uncertainty | None
+    price_uncertainty: Uncertainty | None
+    production_dependency: Dependency | None
+
+
+class OperatorRate(TypedDict, total=False):
+    """``operator_hourly_rate``, e.g. ``{"rate": 35}``."""
+    rate: Number
+    rate_uncertainty: Uncertainty | None
+    dependency: Dependency | None
+
+
+class ProjectUncertainties(TypedDict, total=False):
+    fixed_capital_factor: Uncertainty | None
+    fixed_opex_factor: Uncertainty | None
+    project_lifetime: Uncertainty | None
+    interest_rate: Uncertainty | None
+    plant_utilization: Uncertainty | None
+    tax_rate: Uncertainty | None
+
+
+class FixedCapitalFactors(TypedDict, total=False):
+    osbl: float | None
+    de: float | None
+    contingency: float | None
+
+
+class FixedCapitalComponents(TypedDict, total=False):
+    osbl: float | None
+    dne: float | None
+    contingency: float | None
+
+
+class FixedOpexFactors(TypedDict, total=False):
+    supervision: float | None
+    direct_salary_overhead: float | None
+    laboratory_charges: float | None
+    maintenance: float | None
+    taxes_insurance: float | None
+    rent_of_land: float | None
+    environmental_charges: float | None
+    operating_supplies: float | None
+    general_plant_overhead: float | None
+    working_capital: float | None
+    working_capital_interest: float | None
+    patents_royalties: float | None
+    distribution_selling: float | None
+    rnd: float | None
+
+
+class FixedOpexComponents(TypedDict, total=False):
+    supervision_costs: float | None
+    direct_salary_overhead: float | None
+    laboratory_charges: float | None
+    maintenance_costs: float | None
+    taxes_insurance_costs: float | None
+    rent_of_land_costs: float | None
+    environmental_charges: float | None
+    operating_supplies: float | None
+    general_plant_overhead: float | None
+    interest_working_capital: float | None
+    patents_royalties: float | None
+    distribution_selling_costs: float | None
+    RnD_costs: float | None
+
+
+class Depreciation(TypedDict, total=False):
+    method: Literal["straight_line", "declining_balance", "macrs"]
+    life: float | None
+    db_factor: float
+    salvage_fraction: float
+    macrs_class: Literal[3, 5, 7, 10, 15, 20]
+    convention: Literal["half_year"]
+    service_start_year: int | None
+
+
+class PlantConfig(TypedDict, total=False):
+    """
+    The settings dict ``Plant`` takes. See the configuration reference in
+    the Plant user guide for what each key means and its default.
+    """
+    plant_name: str
+    process_type: Literal["Solids", "Fluids", "Mixed"]
+    country: Country
+    region: Region | None
+    currency: str
+    exchange_rate: Number
+    loc_factor: Number | None
+    equipment: Sequence[Equipment | CompositeEquipment]
+    interest_rate: Number
+    project_lifetime: Number
+    plant_utilization: Number
+    tax_rate: Number
+    working_capital: Number | None
+    depreciation: Depreciation | None
+    capex_ramp: Sequence[float] | None
+    production_ramp: Sequence[float] | None
+    fixed_opex_ramp: Sequence[float] | None
+    variable_opex_ramp: Sequence[float] | None
+    additional_capex_years: Mapping[str, int] | Sequence[int] | np.ndarray | None
+    additional_capex_cost: Mapping[str, float] | Sequence[float] | np.ndarray | None
+    production_type: Literal["continuous", "batch"]
+    operators_per_shift: Number | None
+    operators_hired: Number | None
+    operator_hourly_rate: OperatorRate | Number
+    working_weeks_per_year: Number
+    working_shifts_per_week: Number
+    operating_shifts_per_day: Number
+    fc: Number | None
+    fp: Number | None
+    fixed_capital_factors: FixedCapitalFactors
+    fixed_capital_components: FixedCapitalComponents
+    fixed_opex_factors: FixedOpexFactors
+    fixed_opex_components: FixedOpexComponents
+    variable_opex_inputs: dict[str, OpexInput | None]
+    plant_products: dict[str, ProductInput | None]
+    project_uncertainties: ProjectUncertainties
 
 
 class Plant:
@@ -61,6 +245,16 @@ class Plant:
                 are set to 1.0 (full capacity). Length must not exceed
                 project_lifetime.
                 Default: [0, 0, 0.4, 0.8] (full capacity from year 4 on).
+            fixed_opex_ramp (list or None): Fraction of the annual fixed
+                OPEX charged in each project year (>= 0; values above 1
+                model start-up overspend). Years beyond the list are 1.0.
+                Length must not exceed project_lifetime.
+                Default: None (full fixed OPEX from the first production
+                year on, none during construction).
+            variable_opex_ramp (list or None): Fraction of the annual
+                variable OPEX charged in each project year, with the same
+                rules as fixed_opex_ramp. Default: None (follows
+                production_ramp).
         Capital Cost Factors:
             loc_factor (float or None): Location factor applied to ISBL.
                                         Overrides country/region lookup when
@@ -140,8 +334,12 @@ class Plant:
                     "patents_royalties", "distribution_selling_costs",
                     "RnD_costs"
         Additional Capex:
-            additional_capex_years (array): Years when additional capex occurs.
-            additional_capex_cost (array): Corresponding capex amounts.
+            additional_capex_cost (dict or list): One-off capital costs,
+                named as ``{"exploration": 1e6, ...}`` or unnamed as a list.
+            additional_capex_years (dict or list): Project year of each
+                cost: ``{"exploration": 10, ...}`` with the same names (or
+                a list in the same order), or a list matching an unnamed
+                cost list.
         Monte Carlo:
             project_uncertainties (dict): Per-parameter uncertainty settings
                 for Monte Carlo simulation. Each key maps to a sub-dict with
@@ -160,7 +358,7 @@ class Plant:
             monte_carlo_metrics (dict or None): Distribution results populated
                 after running monte_carlo().
     Example:
-        >>> config = {
+        >>> config: PlantConfig = {  # annotation optional; any dict works
         ...     "plant_name": "Example Plant",
         ...     "process_type": "Fluids",
         ...     "country": "United States",
@@ -203,7 +401,43 @@ class Plant:
         "United Kingdom": 1.02,
     }
 
-    def __init__(self, configuration: dict):
+    # Settings set in __init__ from the configuration (see _SCALARS), so
+    # type checkers and IDEs know them. Numbers may hold scenario arrays.
+    name: str
+    process_type: str
+    country: str
+    region: str | None
+    currency: str
+    exchange_rate: float
+    working_capital: Any  # number or array; None until computed if not given
+    interest_rate: float
+    project_lifetime: int
+    plant_utilization: float
+    tax_rate: float
+    depreciation: dict | None
+    operators_per_shift: float | None
+    operators_hired: float | None
+    production_type: str
+    working_weeks_per_year: float
+    working_shifts_per_week: float
+    operating_shifts_per_day: float
+    additional_capex_years: Any  # {name: year}, list or array, or None
+    additional_capex_cost: Any  # {name: cost}, list or array, or None
+    fc: float | None
+    fp: float | None
+    capex_ramp: Sequence[float] | None
+    production_ramp: Sequence[float] | None
+    fixed_opex_ramp: Sequence[float] | None
+    variable_opex_ramp: Sequence[float] | None
+    loc_factor: float | None
+    operator_hourly_rate: dict
+    project_uncertainties: dict
+    variable_opex_inputs: dict
+    plant_products: dict
+    fixed_opex_factors: dict
+    fixed_opex_components: dict
+
+    def __init__(self, configuration: PlantConfig | dict):
         """Initialize plant from a configuration dictionary."""
         # Snapshot of the input as given; never updated afterwards
         self.config = deepcopy(configuration)
@@ -231,7 +465,7 @@ class Plant:
         self.monte_carlo_inputs = None
         self.monte_carlo_metrics = None
 
-    def update_configuration(self, configuration: dict):
+    def update_configuration(self, configuration: PlantConfig | dict):
         """
         Update plant parameters while preserving nested structures.
 
@@ -239,6 +473,10 @@ class Plant:
         (``variable_opex_inputs``, ``plant_products``, ``operator_hourly_rate``,
         ``project_uncertainties``, ``fixed_opex_factors``,
         ``fixed_capital_factors``) are deep-merged rather than replaced.
+        Inside these nested dicts, a value of ``None`` removes that key,
+        e.g. ``{"variable_opex_inputs": {"steam": None}}`` drops steam.
+        Top-level ``None`` (e.g. ``"loc_factor": None``) still just sets
+        the scalar to ``None``.
 
         Parameters
         ----------
@@ -264,12 +502,16 @@ class Plant:
         for key in ("fixed_capital_factors", "fixed_capital_components",
                     "fixed_opex_factors", "fixed_opex_components"):
             if key in configuration:
-                setattr(self, key, {**getattr(self, key), **configuration[key]})
+                merged = {**getattr(self, key), **configuration[key]}
+                setattr(self, key,
+                        {k: v for k, v in merged.items() if v is not None})
 
-        # merge nested dicts without clobbering
+        # merge nested dicts without clobbering; None deletes the key
         def recursive_update(original, updates):
             for key, value in updates.items():
-                if isinstance(value, dict) and isinstance(
+                if value is None:
+                    original.pop(key, None)
+                elif isinstance(value, dict) and isinstance(
                     original.get(key), dict
                 ):
                     recursive_update(original[key], value)
@@ -299,7 +541,8 @@ class Plant:
             scalars keep those fields inline, so it is ``None`` for them.
             """
             for name, incoming in updates.items():
-                if not isinstance(incoming, dict) or dep_key not in incoming:
+                # None removes the dependency, so nothing is superseded
+                if not isinstance(incoming, dict) or incoming.get(dep_key) is None:
                     continue
                 existing = original.get(name)
                 if not isinstance(existing, dict):
@@ -340,6 +583,27 @@ class Plant:
         if "project_uncertainties" in configuration:
             _validate_project_uncertainties(self.project_uncertainties)
 
+        self._warn_dangling_dependencies()
+
+    def _warn_dangling_dependencies(self):
+        """Warn about dependencies that point at a missing opex item or product."""
+        from openpytea.helpers import _collect_dependency_specs
+
+        existing = {"consumption": self.variable_opex_inputs,
+                    "production": self.plant_products}
+        for (kind, name), dep in _collect_dependency_specs(self).items():
+            weights = dep.get("depends_on") if isinstance(dep, dict) else None
+            for spec in weights or {}:
+                parent_kind, _, parent = str(spec).partition(":")
+                # malformed specs are left for the analyses to report
+                if parent_kind in existing and parent not in existing[parent_kind]:
+                    warnings.warn(
+                        f"{kind}:{name} depends on {spec}, which no longer "
+                        "exists; remove that dependency too, or analyses "
+                        "(monte_carlo, tornado_data, ...) will fail.",
+                        stacklevel=3,
+                    )
+
     def calculate_purchased_cost(self, print_results=False):
         """
         Sum equipment purchased costs with exchange rate conversion.
@@ -376,6 +640,12 @@ class Plant:
             )
         else:
             return self.purchased_cost
+
+    def _used_region(self):
+        """Region if the country has regional factors, else None."""
+        if isinstance(self.locFactors.get(self.country), dict):
+            return self.region
+        return None
 
     def _resolve_loc_factor(self) -> float:
         """
@@ -531,23 +801,24 @@ class Plant:
         )
 
         if print_results:
-            show_extra = (
-                additional_capex and self.additional_capex_cost is not None
-            )
+            items = _additional_capex_items(
+                self.additional_capex_cost, self.additional_capex_years
+            ) if additional_capex else None
             print("Capital cost estimation")
             print("===================================")
             print(f"ISBL: {self.isbl:,.2f} {self.currency}")
             print(f"OSBL: {self.osbl:,.2f} {self.currency}")
             print(f"Design and engineering: {self.dne:,.2f} {self.currency}")
             print(f"Contingency: {self.contigency:,.2f} {self.currency}")
-            if show_extra:
-                print(
-                    f"Additional CAPEX: "
-                    f"{sum(self.additional_capex_cost):,.2f} {self.currency}"
-                )
+            if items is not None:
+                names, costs, _ = items
+                # Named items one by one, unnamed ones as one sum
+                for name, cost in (zip(names, costs) if names
+                                   else [("Additional CAPEX", costs.sum())]):
+                    print(f"{name}: {cost:,.2f} {self.currency}")
             print("===================================")
             total_capex = self.fixed_capital + (
-                sum(self.additional_capex_cost) if show_extra else 0
+                items[1].sum() if items is not None else 0
             )
             print(
                 f"Fixed capital investment: "
@@ -1049,15 +1320,16 @@ class Plant:
         Raises
         ------
         ValueError
-            If ``project_lifetime < 3``, ``capex_ramp`` or
-            ``production_ramp`` are invalid, or no plant products are defined.
+            If ``project_lifetime < 3``, any of the ramps is invalid, or no
+            plant products are defined.
 
         Notes
         -----
-        Operating costs follow Towler & Sinnott Table 9.2: variable
-        costs scale with the production ramp, while fixed costs are
-        charged in full from the first production year onwards and are
-        not charged during construction.
+        By default operating costs follow Towler & Sinnott Table 9.2:
+        variable costs scale with the production ramp, while fixed costs
+        are charged in full from the first production year onwards and are
+        not charged during construction. ``fixed_opex_ramp`` and
+        ``variable_opex_ramp`` override either schedule.
 
         Income tax follows the Towler & Sinnott 1-year lag: tax on year
         ``n``'s taxable income is paid in year ``n + 1``. Because the
@@ -1192,31 +1464,12 @@ class Plant:
             capex[np.arange(n_samples), lifetime - 1] -= working_capital
 
         # --- Add additional CAPEX at specified years ---
-        if (
-            self.additional_capex_years is not None
-            and self.additional_capex_cost is not None
-        ):
-            self.additional_capex_years = np.atleast_1d(
-                self.additional_capex_years
-            ).astype(int)
-            self.additional_capex_cost = np.atleast_1d(
-                self.additional_capex_cost
-            ).astype(float)
-
-            # Check if the number of years matches the number of costs
-            if (
-                self.additional_capex_years.shape[0]
-                != self.additional_capex_cost.shape[0]
-            ):
-                raise ValueError(
-                    "The number of additional_capex_years must "
-                    "match the number of additional_capex_cost "
-                    "entries."
-                )
-
-            for i, year in enumerate(
-                self.additional_capex_years
-            ):
+        items = _additional_capex_items(
+            self.additional_capex_cost, self.additional_capex_years
+        )
+        if items is not None:
+            _, extra_costs, extra_years = items
+            for cost, year in zip(extra_costs, extra_years):
                 # Ignore invalid years
                 if year < 1 or year > n_years:
                     continue
@@ -1225,9 +1478,7 @@ class Plant:
                 alive_mask = lifetime >= year
 
                 # Arrays are 0-indexed; NumPy will broadcast the scalar cost
-                additional_capex[
-                    alive_mask, year - 1
-                ] += self.additional_capex_cost[i]
+                additional_capex[alive_mask, year - 1] += cost
         # Kept apart as well so simple payback time can leave it out
         capex += additional_capex
 
@@ -1269,15 +1520,34 @@ class Plant:
         # the first production year onwards (never during construction);
         # only variable costs follow the ramp. cumsum latches on at start-up
         # so a later zero-production year (turnaround) still pays fixed OPEX.
-        in_production = np.cumsum(ramp) > 0
+        # fixed_opex_ramp / variable_opex_ramp override either schedule.
+        def opex_ramp(name, default):
+            value = getattr(self, name, None)
+            if value is None:
+                return default
+            r = _as_ramp(value, name)
+            if np.any(r < 0):
+                raise ValueError(f"All values in {name} must be >= 0.")
+            if len(r) > n_years:
+                raise ValueError(
+                    f"{name} has {len(r)} entries but project_lifetime "
+                    f"is only {n_years}."
+                )
+            return np.concatenate((r, np.ones(n_years - len(r))))
+
+        fixed_ramp = opex_ramp("fixed_opex_ramp", np.cumsum(ramp) > 0)
+        var_ramp = opex_ramp("variable_opex_ramp", ramp)
         cash_cost[:] = (
-            per_sample(fixed_opex) * in_production
-            + per_sample(var_opex) * ramp
+            per_sample(fixed_opex) * fixed_ramp
+            + per_sample(var_opex) * var_ramp
         )
         gross_profit[:] = revenue - cash_cost
 
         # --- Depreciation (each sample has its own config) ---
         dep_cfg = getattr(self, "depreciation", None)
+        # Placed in service when the plant first produces (no production
+        # at all: n_years, i.e. nothing is depreciated)
+        first_prod = int(np.argmax(ramp > 0)) if np.any(ramp > 0) else n_years
         for i in range(n_samples):
             capex_dict = {
                 yr: frac * fixed_capital[i]
@@ -1288,6 +1558,7 @@ class Plant:
                     project_life=lifetime[i],
                     capex_by_year=capex_dict,
                     dep_cfg=dep_cfg,
+                    first_production_year=first_prod,
                 )
             )
 
@@ -1514,13 +1785,6 @@ class Plant:
         self.levelized_cost = lcop if is_array else lcop[0]
         return self.levelized_cost
 
-    def _extra_capex(self, additional_capex):
-        """Additional CAPEX to add to the investment (0 unless requested
-        and configured)."""
-        if additional_capex and self.additional_capex_cost is not None:
-            return np.sum(self.additional_capex_cost)
-        return 0.0
-
     def calculate_simple_payback_time(self, additional_capex: bool = False,
                                       print_results: bool = False):
         """
@@ -1564,9 +1828,11 @@ class Plant:
             np.asarray(self.cash_flow, dtype=float)
             + self.additional_capex_array
         )
+        # Per sample: only what the cash flow actually spent
+        extra = (self.additional_capex_array.sum(axis=1)
+                 if additional_capex else 0.0)
         total_fixed_capital = np.broadcast_to(
-            np.asarray(self.fixed_capital, dtype=float)
-            + self._extra_capex(additional_capex),
+            np.asarray(self.fixed_capital, dtype=float) + extra,
             len(cash_flow),
         )
 
@@ -1686,9 +1952,12 @@ class Plant:
             np.asarray(self.gross_profit_array, dtype=float)
             - np.asarray(self.tax_paid_array, dtype=float)
         )
+        # Per sample: only what the cash flow actually spent
+        extra = (self.additional_capex_array.sum(axis=1)
+                 if additional_capex else 0.0)
         total_investment = (
             np.asarray(self.fixed_capital, dtype=float)
-            + self._extra_capex(additional_capex)
+            + extra
             + np.asarray(self.working_capital, dtype=float)
         )
         roi = (
@@ -1901,7 +2170,7 @@ class Plant:
                 "plant_name": self.name,
                 "process_type": self.process_type,
                 "country": self.country,
-                "region": self.region,
+                "region": self._used_region(),
                 "currency": self.currency,
                 "exchange_rate": self.exchange_rate,
                 "interest_rate": self.interest_rate,
@@ -1987,11 +2256,10 @@ class Plant:
             },
         }
 
-        # After calculate_cash_flow this is a numpy array, whose truth
-        # value is ambiguous for 2+ entries -- test length explicitly
-        if self.additional_capex_cost is not None and len(
-            np.atleast_1d(self.additional_capex_cost)
-        ) > 0:
+        items = _additional_capex_items(
+            self.additional_capex_cost, self.additional_capex_years
+        )
+        if items is not None and len(items[1]) > 0:
             plant_dict["metrics"]["roi_with_additional_capex"] = float(
                 self.calculate_roi(additional_capex=True)
             )
@@ -2073,12 +2341,14 @@ class Plant:
             if lines:
                 results_block += f"\n{title}:\n" + "\n".join(lines) + "\n"
 
+        region = self._used_region()
+        location = f"{self.country} / {region}" if region else self.country
         return (
             f"Plant Configuration\n"
             f"{'-'*40}\n"
             f"Plant Name:                 {self.name}\n"
             f"Process Type:               {self.process_type}\n"
-            f"Country / Region:           {self.country} / {self.region}\n"
+            f"Country / Region:           {location}\n"
             f"Interest Rate:              {self.interest_rate}\n"
             f"Project Lifetime (years):   {self.project_lifetime}\n"
             f"Plant Utilization:          {self.plant_utilization}\n"
@@ -2197,7 +2467,9 @@ _DEP_DEFAULTS = {
     "salvage_fraction": 0.0,  # of the initial cost (straight_line / DB)
     "macrs_class": 7,  # MACRS property class, a key of _MACRS_HALF_YEAR
     "convention": "half_year",  # MACRS convention (only half_year)
-    "service_start_year": 2,  # year index when the asset enters service
+    # year index when the asset enters service; None means the first year
+    # with production > 0 (2 when no production ramp is known)
+    "service_start_year": None,
 }
 
 
@@ -2227,7 +2499,7 @@ _FIXED_OPEX_ITEMS = (
 # Plain Plant attributes: config key -> (attribute name, __init__ default).
 # update_configuration overwrites each one whose key it is given.
 _SCALARS = {
-    "plant_name": ("name", None),
+    "plant_name": ("name", ""),
     "process_type": ("process_type", None),
     "country": ("country", "United States"),
     "region": ("region", "Gulf Coast"),
@@ -2251,6 +2523,8 @@ _SCALARS = {
     "fp": ("fp", None),
     "capex_ramp": ("capex_ramp", None),
     "production_ramp": ("production_ramp", None),
+    "fixed_opex_ramp": ("fixed_opex_ramp", None),
+    "variable_opex_ramp": ("variable_opex_ramp", None),
     "loc_factor": ("loc_factor", None),
 }
 
@@ -2400,6 +2674,42 @@ def _operator_rate(rate_cfg):
     return rate_cfg if isinstance(rate_cfg, np.ndarray) else float(rate_cfg)
 
 
+def _additional_capex_items(cost, years):
+    """
+    ``(names, costs, years)`` of the additional CAPEX, or None when unset.
+    Accepts named dicts (``{"exploration": 1e6}`` with
+    ``{"exploration": 10}``; years may also be a list in the same order)
+    or the unnamed matching lists, whose names are None.
+    """
+    if cost is None or years is None:
+        return None
+    names = None
+    if isinstance(cost, dict):
+        names = list(cost)
+        if isinstance(years, dict):
+            if set(years) != set(names):
+                raise ValueError(
+                    "additional_capex_years must name the same items as "
+                    f"additional_capex_cost (cost: {sorted(names)}, "
+                    f"years: {sorted(years)})."
+                )
+            years = [years[n] for n in names]
+        cost = list(cost.values())
+    elif isinstance(years, dict):
+        raise ValueError(
+            "additional_capex_years is a dict but additional_capex_cost is "
+            "not; give the costs as {name: cost} too."
+        )
+    cost = np.atleast_1d(np.asarray(cost, dtype=float))
+    years = np.atleast_1d(np.asarray(years)).astype(int)
+    if cost.shape[0] != years.shape[0]:
+        raise ValueError(
+            "The number of additional_capex_years must match the number "
+            "of additional_capex_cost entries."
+        )
+    return names, cost, years
+
+
 def _as_ramp(value, name):
     """``value`` as a non-empty 1-D float array, else ValueError."""
     try:
@@ -2412,7 +2722,7 @@ def _as_ramp(value, name):
 
 
 def _normalize_dep_config(
-    project_life: int, dep_cfg: Optional[dict]
+    project_life: int, dep_cfg: Optional[dict], first_production_year: int = 2
 ) -> SimpleNamespace:
     """
     Normalize and validate a depreciation configuration.
@@ -2427,6 +2737,8 @@ def _normalize_dep_config(
         dep_cfg (Optional[dict]): A dictionary containing depreciation
             configuration parameters. Keys should be :data:`_DEP_DEFAULTS`
             keys; others are ignored. If None, defaults are applied.
+        first_production_year (int): Used as service_start_year when the
+            configuration does not set one. Default: 2.
     Returns:
         SimpleNamespace: A validated depreciation configuration with every
             :data:`_DEP_DEFAULTS` key set as an attribute.
@@ -2448,6 +2760,8 @@ def _normalize_dep_config(
         **_DEP_DEFAULTS,
         **{k: v for k, v in (dep_cfg or {}).items() if k in _DEP_DEFAULTS},
     })
+    if cfg.service_start_year is None:
+        cfg.service_start_year = first_production_year
 
     # Sensible defaults: cap the default life at the usable horizon
     # (assets enter service at service_start_year) so the out-of-the-box
@@ -2652,6 +2966,7 @@ def build_depreciation_array(
     project_life: int,
     capex_by_year: Dict[int, float],
     dep_cfg: Optional[dict] = None,
+    first_production_year: int = 2,
 ) -> np.ndarray:
     """
     Build a depreciation schedule array over the project lifecycle.
@@ -2670,6 +2985,9 @@ def build_depreciation_array(
         salvage fraction, and method-specific parameters.
         If None, uses normalized default configuration.
         Default is None.
+    first_production_year : int, optional
+        Service start year used when dep_cfg does not set
+        ``service_start_year``. Default is 2.
     Returns
     -------
     np.ndarray
@@ -2688,7 +3006,7 @@ def build_depreciation_array(
         in service.
     - Zero amounts and expired horizons are skipped without error.
     """
-    cfg = _normalize_dep_config(project_life, dep_cfg)
+    cfg = _normalize_dep_config(project_life, dep_cfg, first_production_year)
     dep = np.zeros(project_life, dtype=float)
     expected_total = 0.0
     written_off_total = 0.0

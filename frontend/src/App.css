@@ -184,7 +184,7 @@
 }
 
 .welcome-card {
-  max-width: 640px;
+  max-width: 1040px;
   width: 100%;
   background: #1c1e2a;
   border: 1px solid #2d3042;
@@ -195,11 +195,35 @@
   color: #fff;
 }
 
+/* Logo on the left, feature list on the right; stacked when narrow */
+.welcome-columns {
+  display: grid;
+  grid-template-columns: minmax(220px, 360px) 1fr;
+  gap: 40px;
+  align-items: center;
+  margin: 0 0 24px;
+}
+
 .welcome-logo {
-  width: 180px;
+  width: 100%;
+  max-width: 360px;
   height: auto;
-  margin: 0 auto 16px;
+  margin: 0 auto;
   display: block;
+}
+
+/* Short windows (the app's minimum is 1024 × 700): no scrolling */
+@media (max-height: 780px) {
+  .welcome-card { padding-top: 28px; padding-bottom: 28px; }
+  .welcome-subtitle { margin-bottom: 16px; }
+  .welcome-columns { margin-bottom: 16px; }
+  .welcome-logo { max-width: 300px; }
+}
+
+@media (max-width: 760px) {
+  .welcome-card { padding: 32px 24px; }
+  .welcome-columns { grid-template-columns: 1fr; gap: 16px; }
+  .welcome-logo { max-width: 200px; }
 }
 
 /* ===== Animated logo (welcome screen) ===== */
@@ -267,7 +291,7 @@
 .welcome-features {
   list-style: none;
   padding: 0;
-  margin: 0 0 24px;
+  margin: 0;
   text-align: left;
 }
 
@@ -861,6 +885,10 @@ td input[type="number"] {
   color: var(--accent);
   outline: none;
 }
+.ramp-total .help-tip {
+  border-color: var(--success-text);
+  color: var(--success-text);
+}
 .help-bubble {
   position: fixed;
   z-index: 3000;
@@ -976,17 +1004,22 @@ td input[type="number"] {
 }
 .welcome .app-footer a { color: #8fb0ff; }
 
-/* Monte Carlo: fitted-normal overlay toggle */
-.mc-fit-toggle {
+/* Monte Carlo: plot options (fitted normal, percentile levels) */
+.mc-plot-options {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
   margin: 0 0 12px;
   font-size: 13px;
   color: var(--text-secondary);
-  cursor: pointer;
 }
+.mc-plot-options label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.mc-pct-level { display: inline-flex; align-items: center; gap: 3px; margin-left: -8px; }
+.mc-pct-level input { width: 56px; padding: 2px 4px; font-size: 13px; }
+.mc-pct-level input:disabled { opacity: 0.5; }
+.mc-pct-level input.invalid { border-color: #e03131; }
 
 /* Plant checkboxes on Analysis and Monte Carlo */
 .compare-plants { margin-bottom: 16px; }
@@ -1012,3 +1045,15 @@ td input[type="number"] {
 .card .compare-plants-empty { margin: 0; }
 .card.compare-plants { padding: 14px 20px; }
 .compare-plants-swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+/* Project tab: one process flow diagram window per plant */
+.pfd-window { border: 1px solid var(--input-border); border-radius: 8px; margin-top: 12px; overflow: hidden; }
+.pfd-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; background: var(--hover-bg); }
+.pfd-actions { display: flex; gap: 6px; }
+.pfd-body { padding: 12px; text-align: center; }
+.pfd-body img { max-width: 100%; max-height: 480px; object-fit: contain; cursor: zoom-in; }
+.pfd-drag { border-color: var(--accent); border-style: dashed; }
+.pfd-empty { color: var(--text-muted); font-size: 13px; margin: 0; }
+.pfd-max { width: 95vw; height: 92vh; margin: 0; display: flex; flex-direction: column; background: var(--modal-bg); }
+.pfd-max .pfd-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.pfd-max .pfd-body img { max-height: 100%; cursor: zoom-out; }

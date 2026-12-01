@@ -38,7 +38,7 @@ walkthrough notebooks `Part 3: Cost Analysis and Sensitivity <https://github.com
    )
    from openpytea.plotting import (
        plot_stacked_bar, plot_cash_flow, plot_sensitivity, plot_tornado,
-       plot_monte_carlo, plot_monte_carlo_inputs, plot_multiple_monte_carlo,
+       plot_monte_carlo, plot_monte_carlo_cumulative, plot_monte_carlo_inputs,
    )
 
 CAPEX and OPEX breakdowns
@@ -738,6 +738,12 @@ mathematical definition:
      - `Student's t <https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.t.html>`_
      - ``loc`` (median), ``scale``, ``shape`` (ν, degrees of freedom)
      -
+   * - 13
+     - Reversed lognormal
+     - ``loc`` (mean), ``scale`` (std), ``min``, ``max`` (cap, required)
+     - Lognormal mirrored at ``max``: never above it, long tail down to
+       ``min``. The sampled mean equals ``loc``; ``scale`` is the std
+       before truncation, so the sampled std is smaller.
 
 .. code-block:: python
 
@@ -768,9 +774,20 @@ Triangular, and Discrete uniform the bounds define the distribution itself.
 Weibull, Gamma, GEV, and Student's t ignore ``min``/``max`` entirely (Beta
 uses ``max`` as its upper scale bound instead).
 
+Reversed lognormal (``dist_id`` 13) suits inputs with a hard ceiling that
+can occasionally fall well short of it, such as a conversion or an
+efficiency. Its ``max`` is the point the distribution is mirrored at, not
+just a cut-off: moving it changes the shape of every draw, so it must be
+given explicitly. ``loc`` defaults to the item's baseline value, and
+``min`` to the usual window (baseline − 2·std):
+
+.. code-block:: python
+
+   "price_uncertainty": {"dist_id": 13, "std": 0.05, "min": 0.60, "max": 0.95}
+
 For direct programmatic use outside of ``monte_carlo``, the same families
 are available via :func:`~openpytea.analysis.make_distribution` (returns a
-frozen ``scipy.stats`` distribution) and
+frozen ``scipy.stats`` distribution; not for ``dist_id`` 13) and
 :func:`~openpytea.analysis.sample_distribution` (draws an array of samples,
 with optional truncation).
 
@@ -829,7 +846,8 @@ Visualizing results
 
 Pass the plant (or ``mc_results``) to
 :func:`~openpytea.plotting.plot_monte_carlo` to draw a histogram of one
-metric's distribution:
+metric's distribution. Dashed lines mark the P10, P50 and P90, and the
+legend lists their values:
 
 .. code-block:: python
 
@@ -843,6 +861,42 @@ metric's distribution:
 .. image:: ../_static/plotting/monte_carlo_lcop.png
    :width: 450px
    :align: center
+
+P90 is the value 90% of the samples are at or below
+(``np.percentile(values, 90)``), the usual convention for costs. For a
+cost, P90 is therefore the pessimistic end; for NPV it is the optimistic
+end. Very large or small values share one power of ten, shown in the
+legend, e.g. ``P10, P50, P90 (×10⁶) = -9.85, 0.947, 8.65``.
+
+:func:`~openpytea.plotting.plot_monte_carlo_cumulative` draws the same
+results as a cumulative distribution: for every value on the x-axis, the
+fraction of samples at or below it. Probabilities such as "P(LCOP ≤ 2.0)"
+read straight off the curve, and the same percentiles are marked with
+guide lines to both axes:
+
+.. code-block:: python
+
+   from openpytea.plotting import plot_monte_carlo_cumulative
+
+   fig, ax = plot_monte_carlo_cumulative(plant, metric="LCOP")
+
+.. image:: ../_static/plotting/monte_carlo_cumulative.png
+   :width: 450px
+   :align: center
+
+Both functions take ``percentiles`` to mark other or more levels, or
+``percentiles=None`` for none. A normal distribution fitted to the samples
+can be overlaid on the histogram with ``show_fit=True``; it is off by
+default because Monte Carlo results are often skewed (as above), and a
+normal curve would misrepresent them.
+
+.. code-block:: python
+
+   # Four levels instead of three
+   fig, ax = plot_monte_carlo_cumulative(plant, percentiles=(5, 20, 50, 95))
+
+   # Plain histogram with the fitted normal curve and no percentiles
+   fig, ax = plot_monte_carlo(plant, show_fit=True, percentiles=None)
 
 Visualizing input distributions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -883,23 +937,40 @@ varies and what is held fixed — is visible at a glance.
 Comparing multiple plants under uncertainty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:func:`~openpytea.plotting.plot_multiple_monte_carlo` overlays the metric
-distributions of several plants (or ``monte_carlo`` result dicts) on one
-set of axes:
+Given a list, :func:`~openpytea.plotting.plot_monte_carlo` overlays the
+metric distributions of several plants (or ``monte_carlo`` result dicts) on
+one set of axes. Each plant's percentile lines are drawn in its colour, and
+the legend lists each plant's values on one line under a shared
+``P10, P50, P90`` header. (This replaces ``plot_multiple_monte_carlo``,
+which still works but is deprecated and will be removed in OpenPyTEA 4.0.)
 
 .. code-block:: python
 
-   from openpytea.plotting import plot_multiple_monte_carlo
+   from openpytea.plotting import plot_monte_carlo
 
    mc_b = monte_carlo(plant_b, num_samples=1_000_000, batch_size=10_000)
 
-   fig, ax = plot_multiple_monte_carlo(
-       data_list=[plant, plant_b],
+   fig, ax = plot_monte_carlo(
+       [plant, plant_b],
        metric="LCOP",
        bins=30,
    )
 
 .. image:: ../_static/plotting/monte_carlo_multiple.png
+   :width: 450px
+   :align: center
+
+:func:`~openpytea.plotting.plot_monte_carlo_cumulative` takes the same list
+and draws one curve per plant. Dashed lines mark the percentile levels and a
+dot shows where each curve crosses them. A curve further left is cheaper at
+every probability level, which is often easier to judge than overlapping
+histograms:
+
+.. code-block:: python
+
+   fig, ax = plot_monte_carlo_cumulative([plant, plant_b], metric="LCOP")
+
+.. image:: ../_static/plotting/monte_carlo_cumulative_multiple.png
    :width: 450px
    :align: center
 
@@ -1196,18 +1267,24 @@ dependencies until you ask for process parameters.
 
 To see the difference, compare against the *same plant analysed as if its
 parameters were independent*. Strip the dependency blocks back out of a
-copy (``update_configuration`` merges, so it can add a dependency but never
-remove one — pop the keys directly), then run the same tornado call on each:
+copy (setting a nested key to ``None`` in ``update_configuration`` removes
+it), then run the same tornado call on each:
 
 .. code-block:: python
 
    independent_plant = deepcopy(plant)
-   independent_plant.update_configuration({"plant_name": "Demo Plant (no dependencies)"})
-   for props in independent_plant.variable_opex_inputs.values():
-       props.pop("consumption_dependency", None)
-   for props in independent_plant.plant_products.values():
-       props.pop("production_dependency", None)
-   independent_plant.project_uncertainties["fixed_capital_factor"].pop("dependency", None)
+   independent_plant.update_configuration({
+       "plant_name": "Demo Plant (no dependencies)",
+       "variable_opex_inputs": {
+           name: {"consumption_dependency": None}
+           for name in plant.variable_opex_inputs
+       },
+       "plant_products": {
+           name: {"production_dependency": None}
+           for name in plant.plant_products
+       },
+       "project_uncertainties": {"fixed_capital_factor": {"dependency": None}},
+   })
 
    td_indep = tornado_data(plant=independent_plant, plus_minus_value=0.5,
                            metric="ROI", category="both")

@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react";
 import { runCalculations, getPlantConfig, setPlantConfig as savePlantConfig, fetchPlotPng, exportJsonResults } from "../api/client";
-import type { CalculationResults, PlantConfig, ProjectOverview } from "../types";
+import CashFlowChart from "../components/CashFlowChart";
+import type { CalculationResults, PlantConfig, ProjectOverview, QuantityItem } from "../types";
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from "recharts";
 import DownloadableChart from "../components/DownloadableChart";
 import PlantPicker from "../components/PlantPicker";
-import RampEditor from "../components/RampEditor";
+import RampEditor, { type Ramps } from "../components/RampEditor";
 import FactorChip from "../components/FactorChip";
 import HelpTip from "../components/HelpTip";
 import { asShare, fixedOpexLabel, fmtFactor, fmtPct, nameLabel } from "../format";
@@ -108,13 +109,12 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
     await calculate();
   };
 
-  // CAPEX / production schedule (null = library default, so the key is
-  // left out of saved files)
-  const applyRamps = (capex: number[] | null, production: number[] | null) => {
+  // CAPEX / production / OPEX schedules (null = library default, so the key
+  // is left out of saved files)
+  const applyRamps = (ramps: Ramps) => {
     if (!plantConfig) return;
-    const next: PlantConfig = { ...plantConfig, capex_ramp: capex, production_ramp: production };
-    if (capex === null) delete next.capex_ramp;
-    if (production === null) delete next.production_ramp;
+    const next: PlantConfig = { ...plantConfig, ...ramps };
+    for (const [k, v] of Object.entries(ramps)) if (v === null) delete next[k as keyof Ramps];
     applyConfig(next);
   };
 
@@ -310,19 +310,39 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
     "f_p scales the whole fixed OPEX (1 = as estimated). Each item's (i) shows its own equation.",
   ].join("\n");
 
+  // "quantity × price × 365 × utilization", as the library computes each
+  // line. The quantity is backed out of the value so a dependent
+  // consumption shows its resolved amount, not the stale config number.
+  const util = plantConfig?.plant_utilization ?? 1;
+  const fmtNum = (n: number) => (Math.abs(n) >= 1 ? fmt(n) : fmtFactor(n));
+  const basisOf = (item: QuantityItem | undefined, qty: "consumption" | "production", value: number) => {
+    if (!item) return "";
+    const price = Number(item.price ?? 0);
+    const q = price && util ? value / (price * 365 * util) : Number(item[qty] ?? 0);
+    return `365 × ${fmtNum(q)} × ${fmtNum(price)} × ${fmtNum(util)}`;
+  };
+  const eqNote = (s: string) => <span style={{ color: "var(--text-muted)", fontSize: 12, fontWeight: 400, marginLeft: 10 }}>{s}</span>;
+
   // Variable OPEX breakdown
   const varOpexData = Object.entries(results.variable_opex.breakdown)
     .filter(([, v]) => typeof v === "number" && (v as number) > 0)
-    .map(([k, v]) => ({ name: nameLabel(k), value: v as number }))
+    .map(([k, v]) => ({ name: nameLabel(k), value: v as number, basis: basisOf(plantConfig?.variable_opex_inputs[k], "consumption", v as number) }))
     .sort(byDesc);
 
   // Revenue breakdown
   const revenueData = Object.entries(results.revenue.breakdown)
-    .map(([k, v]) => ({ name: nameLabel(k), value: v as number }))
+    .map(([k, v]) => ({ name: nameLabel(k), value: v as number, basis: basisOf(plantConfig?.plant_products[k], "production", v as number) }))
     .sort(byDesc);
+  const basisCell = (b: string) => <td style={{ whiteSpace: "nowrap", color: "var(--text-muted)", fontSize: 12, paddingRight: 12 }}>{b}</td>;
 
   // Chart rows, as values or as % of the chart's total
-  const capexChart = pctOn.capital ? asShare(capexData) : capexData;
+  // One-off capital costs: a bar each beside the FCI parts, as in
+  // fixed_capital_data(additional_capex=True)
+  const extraCapex = (results.additional_capex ?? [])
+    .filter((i) => i.cost > 0)
+    .map((i) => ({ name: nameLabel(i.name), value: i.cost, year: i.year }));
+  const capexBars = [...capexData.map(({ name, value }) => ({ name, value })), ...extraCapex].sort(byDesc);
+  const capexChart = pctOn.capital ? asShare(capexBars) : capexBars;
   const fixedOpexPos = fixedOpexData.filter((d) => d.value > 0);
   const fixedOpexChart = pctOn.fixed_opex ? asShare(fixedOpexPos) : fixedOpexPos;
   const varOpexChart = pctOn.variable_opex ? asShare(varOpexData) : varOpexData;
@@ -405,6 +425,13 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
                 <td />
                 <td className="number" style={{ whiteSpace: "nowrap" }}>{fmt(capex.fixed_capital)}</td>
               </tr>
+              {extraCapex.map((i) => (
+                <tr key={`extra-${i.name}`}>
+                  <td style={{ paddingRight: 12, whiteSpace: "nowrap" }}>{i.name}</td>
+                  <td style={{ whiteSpace: "nowrap", color: "var(--text-muted)", fontSize: 12 }}>additional CAPEX{i.year != null ? `, year ${i.year}` : ""}</td>
+                  <td className="number" style={{ whiteSpace: "nowrap" }}>{fmt(i.value)}</td>
+                </tr>
+              ))}
               <tr>
                 <td style={{ paddingRight: 12, whiteSpace: "nowrap" }}>Working Capital<HelpTip icon="i" text={workingCapitalEq} /></td>
                 <td style={{ whiteSpace: "nowrap" }}>
@@ -424,12 +451,13 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
               </tr>
             </tbody>
           </table>
-          {capexData.length > 0 && (
-            <DownloadableChart filename="capital_costs" serverPlot={() => fetchPlotPng(`/plots/stacked/capital${pctQuery("capital")}`)} height={capexData.length * 40 + 60} style={{ flex: 1, minWidth: 300 }}>
+          {capexBars.length > 0 && (
+            <DownloadableChart filename="capital_costs" serverPlot={(opts) => fetchPlotPng(`/plots/stacked/capital${pctQuery("capital")}`, undefined, opts)} height={capexBars.length * 40 + 60} style={{ flex: 1, minWidth: 300 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={capexChart} layout="vertical" barCategoryGap={0} margin={{ top: 4, right: 16, bottom: 42, left: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
                   <XAxis type="number" tickFormatter={pctOn.capital ? fmtPct : (v: number) => (v / 1e6).toFixed(0) + "M"} tick={{ fontSize: 12 }} domain={[0, Math.max(...capexChart.map((d) => d.value)) * 1.1]} label={{ value: pctOn.capital ? "Share of total (%)" : `Cost (${currency})`, position: "insideBottom", offset: -28, style: { fontSize: 14, fill: "#666" } }} />
-                  <YAxis type="category" dataKey="name" width={100} tick={{ fontSize: 12 }} />
+                  <YAxis type="category" dataKey="name" width={extraCapex.length ? 130 : 100} tick={{ fontSize: 12 }} />
                   <Tooltip formatter={(v) => (pctOn.capital ? fmtPct(Number(v)) : fmt(Number(v)))} />
                   <Bar dataKey="value" fill="#4361ee" radius={[0, 4, 4, 0]} barSize={14} />
                 </BarChart>
@@ -469,9 +497,10 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
             </tbody>
           </table>
           {fixedOpexData.some((d) => d.value > 0) && (
-            <DownloadableChart filename="fixed_opex" serverPlot={() => fetchPlotPng(`/plots/stacked/fixed_opex${pctQuery("fixed_opex")}`)} height={fixedOpexData.filter((d) => d.value > 0).length * 30 + 60} style={{ flex: 1, minWidth: 300 }}>
+            <DownloadableChart filename="fixed_opex" serverPlot={(opts) => fetchPlotPng(`/plots/stacked/fixed_opex${pctQuery("fixed_opex")}`, undefined, opts)} height={fixedOpexData.filter((d) => d.value > 0).length * 30 + 60} style={{ flex: 1, minWidth: 300 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={fixedOpexChart} layout="vertical" barCategoryGap={0} margin={{ top: 4, right: 16, bottom: 42, left: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
                   <XAxis type="number" tickFormatter={pctOn.fixed_opex ? fmtPct : (v: number) => (v / 1e3).toFixed(0) + "k"} tick={{ fontSize: 12 }} domain={[0, Math.max(...fixedOpexChart.map((d) => d.value)) * 1.1]} label={{ value: pctOn.fixed_opex ? "Share of total (%)" : `Annual cost (${currency})`, position: "insideBottom", offset: -28, style: { fontSize: 14, fill: "#666" } }} />
                   <YAxis type="category" dataKey="name" width={160} tick={{ fontSize: 11 }} />
                   <Tooltip formatter={(v) => (pctOn.fixed_opex ? fmtPct(Number(v)) : fmt(Number(v)))} />
@@ -487,21 +516,22 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
       {varOpexData.length > 0 && (
         <div className="card">
           <div className="card-head">
-            <h2>Annual variable OPEX (in {currency})</h2>
+            <h2>Annual variable OPEX (in {currency}){eqNote("= 365 × consumption × unit price × plant utilization")}</h2>
             <PctToggle pct={!!pctOn.variable_opex} onChange={pctSet("variable_opex")} />
           </div>
           <div style={{ display: "flex", alignItems: "flex-start", gap: 0 }}>
             <table style={{ flexShrink: 0, width: "50%", fontSize: 13 }}>
               <tbody>
                 {varOpexData.map((d) => (
-                  <tr key={d.name}><td style={{ paddingRight: 12, whiteSpace: "nowrap" }}>{d.name}</td><td className="number" style={{ whiteSpace: "nowrap" }}>{fmt(d.value)}</td></tr>
+                  <tr key={d.name}><td style={{ paddingRight: 12, whiteSpace: "nowrap" }}>{d.name}</td>{basisCell(d.basis)}<td className="number" style={{ whiteSpace: "nowrap" }}>{fmt(d.value)}</td></tr>
                 ))}
-                <tr style={{ fontWeight: 700 }}><td style={{ paddingRight: 12 }}>Total</td><td className="number">{fmt(results.variable_opex.total)}</td></tr>
+                <tr style={{ fontWeight: 700 }}><td style={{ paddingRight: 12 }}>Total</td><td /><td className="number">{fmt(results.variable_opex.total)}</td></tr>
               </tbody>
             </table>
-            <DownloadableChart filename="variable_opex" serverPlot={() => fetchPlotPng(`/plots/stacked/variable_opex${pctQuery("variable_opex")}`)} height={varOpexData.length * 40 + 60} style={{ flex: 1, minWidth: 300 }}>
+            <DownloadableChart filename="variable_opex" serverPlot={(opts) => fetchPlotPng(`/plots/stacked/variable_opex${pctQuery("variable_opex")}`, undefined, opts)} height={varOpexData.length * 40 + 60} style={{ flex: 1, minWidth: 300 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={varOpexChart} layout="vertical" barCategoryGap={0} margin={{ top: 4, right: 16, bottom: 42, left: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
                   <XAxis type="number" tickFormatter={pctOn.variable_opex ? fmtPct : (v: number) => (v / 1e6).toFixed(1) + "M"} tick={{ fontSize: 12 }} domain={[0, Math.max(...varOpexChart.map((d) => d.value)) * 1.1]} label={{ value: pctOn.variable_opex ? "Share of total (%)" : `Annual cost (${currency})`, position: "insideBottom", offset: -28, style: { fontSize: 14, fill: "#666" } }} />
                   <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 12 }} />
                   <Tooltip formatter={(v) => (pctOn.variable_opex ? fmtPct(Number(v)) : fmt(Number(v)))} />
@@ -517,22 +547,23 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
       {results.revenue.total > 0 && (
         <div className="card">
           <div className="card-head">
-            <h2>Annual revenue (in {currency})</h2>
+            <h2>Annual revenue (in {currency}){eqNote("= 365 × production × unit price × plant utilization")}</h2>
             <PctToggle pct={!!pctOn.revenue} onChange={pctSet("revenue")} />
           </div>
           <div style={{ display: "flex", alignItems: "flex-start", gap: 0 }}>
             <table style={{ flexShrink: 0, width: "50%", fontSize: 13 }}>
               <tbody>
                 {revenueData.map((d) => (
-                  <tr key={d.name}><td style={{ paddingRight: 12, whiteSpace: "nowrap" }}>{d.name}</td><td className="number" style={{ whiteSpace: "nowrap" }}>{fmt(d.value)}</td></tr>
+                  <tr key={d.name}><td style={{ paddingRight: 12, whiteSpace: "nowrap" }}>{d.name}</td>{basisCell(d.basis)}<td className="number" style={{ whiteSpace: "nowrap" }}>{fmt(d.value)}</td></tr>
                 ))}
-                <tr style={{ fontWeight: 700 }}><td style={{ paddingRight: 12 }}>Total</td><td className="number">{fmt(results.revenue.total)}</td></tr>
+                <tr style={{ fontWeight: 700 }}><td style={{ paddingRight: 12 }}>Total</td><td /><td className="number">{fmt(results.revenue.total)}</td></tr>
               </tbody>
             </table>
             {revenueData.length > 0 && (
               <DownloadableChart filename="revenue" height={revenueData.length * 40 + 60} style={{ flex: 1, minWidth: 300 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={revenueChart} layout="vertical" barCategoryGap={0} margin={{ top: 4, right: 16, bottom: 42, left: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
                     <XAxis type="number" tickFormatter={pctOn.revenue ? fmtPct : (v: number) => (v / 1e6).toFixed(1) + "M"} tick={{ fontSize: 12 }} domain={[0, Math.max(...revenueChart.map((d) => d.value)) * 1.1]} label={{ value: pctOn.revenue ? "Share of total (%)" : `Annual revenue (${currency})`, position: "insideBottom", offset: -28, style: { fontSize: 14, fill: "#666" } }} />
                     <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 12 }} />
                     <Tooltip formatter={(v) => (pctOn.revenue ? fmtPct(Number(v)) : fmt(Number(v)))} />
@@ -549,15 +580,24 @@ export default function ResultsPage({ results, setResults, setError, setNotice, 
       {results.cash_flow.cash_flow && results.cash_flow.cash_flow.length > 0 && (
         <div className="card">
           <h2>Cash Flow (in {currency})</h2>
-          {plantConfig && (
-            <RampEditor
-              capexRamp={plantConfig.capex_ramp}
-              productionRamp={plantConfig.production_ramp}
-              lifetime={plantConfig.project_lifetime}
-              busy={loading}
-              onApply={applyRamps}
-            />
-          )}
+          <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "flex-start" }}>
+            {plantConfig && (
+              <div style={{ flex: "1 1 520px", minWidth: 0 }}>
+                <RampEditor
+                  capexRamp={plantConfig.capex_ramp}
+                  productionRamp={plantConfig.production_ramp}
+                  fixedOpexRamp={plantConfig.fixed_opex_ramp}
+                  variableOpexRamp={plantConfig.variable_opex_ramp}
+                  lifetime={plantConfig.project_lifetime}
+                  busy={loading}
+                  onApply={applyRamps}
+                />
+              </div>
+            )}
+            {/* Open plant only; other plants are overlaid on the Compare tab.
+                #66c2a5: plot_cash_flow's first (Set2) colour, as the download */}
+            <CashFlowChart body={{}} refreshKey={results} colors={["#66c2a5"]} currency={currency} style={{ flex: "1 1 360px", minWidth: 300, marginBottom: 20 }} />
+          </div>
           <div style={{ overflowX: "auto" }}>
             <table style={{ textAlign: "center" }}>
               <thead>

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  getSensitivityParameters, runSensitivity, runTornado, fetchPlotPng,
+  getSensitivityParameters, runSensitivity, runTornado, fetchPlotPng, importAnalysisConfig,
+  type ExampleAutoRun, type PlotOptions,
 } from "../api/client";
 import type { AnalysisImport, SensitivityResult, TornadoCategory, TornadoResult, ProjectOverview } from "../types";
 import {
@@ -58,7 +59,17 @@ interface Props {
   /** The page stays mounted (results kept) while hidden on other tabs;
       false while hidden. */
   active: boolean;
+  /** The project's loaded analyses (a project's or example's "analysis"
+      block), run once when the page mounts (right after loading) */
+  autoRun?: ExampleAutoRun;
+  /** Called with the settings and plants of each analysis run, which the
+      app keeps as the project's analyses for File ▸ Save */
+  onRan?: (patch: Partial<ExampleAutoRun>) => void;
 }
+
+/** A sensitivity case name for the saved file: the varied item and metric */
+const caseName = (parameter: string, metric: string) =>
+  `${parameter.split(".").slice(1).join("_") || parameter}_${metric}`.toLowerCase();
 
 const newPanel = (parameter = "", metric = "LCOP", plus_minus_value = 0.2, x_axis: XAxisMode = "percent"): Panel => ({
   id: crypto.randomUUID(),
@@ -72,7 +83,7 @@ const newPanel = (parameter = "", metric = "LCOP", plus_minus_value = 0.2, x_axi
   x_axis,
 });
 
-export default function AnalysisPage({ setError, setNotice, project, active }: Props) {
+export default function AnalysisPage({ setError, setNotice, project, active, autoRun, onRan }: Props) {
   const [parameters, setParameters] = useState<string[]>([]);
   const [sensPoints, setSensPoints] = useState(21);
   const [panels, setPanels] = useState<Panel[]>([newPanel()]);
@@ -119,22 +130,25 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
     ]);
   };
 
-  const runAll = async () => {
+  /** Run every panel for the ticked plants. The arguments let the example
+      auto-run pass the panels, points and plants it has just set, before
+      React has applied those state updates. */
+  const runAll = async (list: Panel[] = panels, points: number = sensPoints, plantIds?: string[]) => {
     setError(null);
     let plantsReq: PlantsRequest;
     try {
-      plantsReq = await sensPlants.request();
+      plantsReq = plantIds ? await sensPlants.requestFor(plantIds) : await sensPlants.request();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not load the selected plants");
       return;
     }
     setPanels((prev) => prev.map((p) => ({ ...p, loading: true })));
 
-    const tasks = panels.map(async (panel) => {
+    const tasks = list.map(async (panel) => {
       const ran: SensRun = {
         parameter: panel.parameter,
         plus_minus_value: panel.plus_minus_value,
-        n_points: sensPoints,
+        n_points: points,
         metric: panel.metric,
       };
       try {
@@ -194,12 +208,15 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
     if (adding) addSensPlant(plantId);
   };
 
-  const doTornado = async () => {
+  const doTornado = async (
+    ran: { plus_minus_value: number; metric: string; category: TornadoCategory } =
+      { plus_minus_value: tornPM, metric: tornMetric, category: tornCategory },
+    plantIds?: string[],
+  ) => {
     setTornLoading(true);
     setError(null);
     try {
-      const ran = { plus_minus_value: tornPM, metric: tornMetric, category: tornCategory };
-      const req = await tornSelection.request();
+      const req = plantIds ? await tornSelection.requestFor(plantIds) : await tornSelection.request();
       const r = await runTornado({ ...ran, additional_capex: false, ...req.body });
       setTornResult(r);
       setTornIds(req.ids);
@@ -232,6 +249,76 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
     tornSelection.toggle(plantId);
     if (adding) addTornPlant(plantId);
   };
+
+  // The loaded run's sensitivity and tornado settings fill the page (as an
+  // imported analysis file does) and are run straight away, once. Only the
+  // run the page mounted with counts: later updates are this page's own.
+  const loadedRun = useRef(autoRun).current;
+  const autoRan = useRef(false);
+  useEffect(() => {
+    const autoRun = loadedRun;
+    if (!autoRun || autoRan.current) return;
+    autoRan.current = true;
+    (async () => {
+      try {
+        const [params, r] = await Promise.all([
+          getSensitivityParameters(),
+          importAnalysisConfig({ analysis: autoRun.analysis }),
+        ]);
+        setParameters(params);
+        const cases = (r.sensitivity ?? []).filter((c) => params.includes(c.parameter));
+        const runs: Promise<void>[] = [];
+        if (cases.length > 0 && autoRun.sensitivity_plants.length > 0) {
+          const list = cases.map((c) => newPanel(c.parameter, c.metric, c.plus_minus_value, c.x_axis));
+          setPanels(list);
+          setSensPoints(cases[0].n_points);
+          sensPlants.setTicked(autoRun.sensitivity_plants);
+          runs.push(runAll(list, cases[0].n_points, autoRun.sensitivity_plants));
+        }
+        if (r.tornado && autoRun.tornado_plants.length > 0) {
+          setTornPM(r.tornado.plus_minus_value);
+          setTornMetric(r.tornado.metric);
+          setTornCategory(r.tornado.category);
+          tornSelection.setTicked(autoRun.tornado_plants);
+          runs.push(doTornado(r.tornado, autoRun.tornado_plants));
+        }
+        await Promise.all(runs);
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : "Running the saved analyses failed");
+      }
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Report what was run, so saving the project keeps it
+  useEffect(() => {
+    const ran = panels.filter((p) => p.result && p.ran);
+    if (!onRan || ran.length === 0) return;
+    const names = ran.map((p) => caseName(p.ran!.parameter, p.ran!.metric));
+    onRan({
+      analysis: {
+        sensitivity: {
+          run: true,
+          cases: ran.map((p, i) => ({
+            name: names.indexOf(names[i]) === i ? names[i] : `${names[i]}_${i + 1}`,
+            args: {
+              parameter: p.ran!.parameter, plus_minus_value: p.ran!.plus_minus_value,
+              metric: p.ran!.metric, n_points: p.ran!.n_points,
+            },
+            plot_args: { x_axis: p.x_axis },
+          })),
+        },
+      },
+      sensitivity_plants: ran[0].ids,
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panels]);
+
+  useEffect(() => {
+    if (!onRan || !tornRan) return;
+    onRan({ analysis: { tornado: { run: true, args: tornRan } }, tornado_plants: tornIds });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tornRan, tornIds]);
 
   /** An analysis input file's sensitivity cases become the panels and its
       tornado settings fill the tornado form; nothing is run. */
@@ -269,6 +356,18 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
 
   const anyLoading = panels.some((p) => p.loading);
   const isGrid = panels.length > 1;
+  // One legend for all panels: every ticked plant shown in any of them, in
+  // project order and with its panel colour
+  const sensLegend = (() => {
+    const seen = new Map<string, string>();
+    panels.forEach((panel) => (panel.result?.curves ?? []).forEach((c, i) => {
+      const pid = panel.ids[i];
+      if (pid && sensPlants.isTicked(pid) && !seen.has(pid)) seen.set(pid, c.plant);
+    }));
+    return [...seen].map(([pid, plant], i) => ({ pid, plant, idx: sensPlants.colorIndex(pid, i) }))
+      .sort((a, b) => a.idx - b.idx)
+      .map((p) => ({ ...p, color: COLORS[p.idx % COLORS.length] }));
+  })();
 
   // Tornado chart data — bars are deltas from base_value. With a single plant
   // the x-axis tick formatter adds the base back to display actual metric
@@ -335,7 +434,7 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
         <ComparePlants project={project} isTicked={sensPlants.isTicked} onToggle={toggleSensPlant} />
 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, marginBottom: 16 }}>
-          <button className="btn-primary" onClick={runAll} disabled={anyLoading}>
+          <button className="btn-primary" onClick={() => runAll()} disabled={anyLoading}>
             {anyLoading && <span className="spinner" />}Run Sensitivity{panels.length > 1 ? ` (${panels.length} panels)` : ""}
           </button>
           <button
@@ -365,6 +464,20 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
           </label>
         </div>
 
+        {isGrid && multiPlant && sensLegend.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "4px 20px", marginBottom: 12, fontSize: 14 }}>
+            {sensLegend.map((p) => (
+              <span key={p.pid} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: p.color }}>
+                <svg width="16" height="10" aria-hidden="true">
+                  <line x1="0" y1="5" x2="16" y2="5" stroke={p.color} strokeWidth="2" />
+                  <circle cx="8" cy="5" r="3" fill="var(--card-bg)" stroke={p.color} strokeWidth="1.5" />
+                </svg>
+                {p.plant}
+              </span>
+            ))}
+          </div>
+        )}
+
         <div
           style={
             isGrid
@@ -382,13 +495,13 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
               label={isGrid ? `(${String.fromCharCode(97 + idx)})` : undefined}
               isTicked={sensPlants.isTicked}
               colorIndex={sensPlants.colorIndex}
-              showLegend={multiPlant}
-              serverPlot={async () => {
+              showLegend={multiPlant && !isGrid}
+              serverPlot={async (opts) => {
                 // The figure of the result on screen: its run, ticked plants only
                 const req = await sensPlants.requestFor(panel.ids.filter(sensPlants.isTicked));
                 return fetchPlotPng("/plots/sensitivity", {
                   ...panel.ran!, additional_capex: false, x_axis: panel.x_axis, ...req.body,
-                });
+                }, opts);
               }}
               onChange={(patch) => updatePanel(panel.id, patch)}
               onRemove={() => removePanel(panel.id)}
@@ -423,7 +536,7 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
             </select>
           </div>
         </div>
-        <button className="btn-primary" onClick={doTornado} disabled={tornLoading}>
+        <button className="btn-primary" onClick={() => doTornado()} disabled={tornLoading}>
           {tornLoading && <span className="spinner" />}Run Tornado{isMultiTorn ? ` (${tornPlants.length} plants)` : ""}
         </button>
 
@@ -432,9 +545,9 @@ export default function AnalysisPage({ setError, setNotice, project, active }: P
           <DownloadableChart
             filename="tornado"
             maxWidth={800}
-            serverPlot={async () => {
+            serverPlot={async (opts) => {
               const req = await tornSelection.requestFor(tornPlants.map((p) => p.pid));
-              return fetchPlotPng("/plots/tornado", { ...tornRan!, additional_capex: false, ...req.body });
+              return fetchPlotPng("/plots/tornado", { ...tornRan!, additional_capex: false, ...req.body }, opts);
             }}
             height={Math.max(
               220,
@@ -531,7 +644,7 @@ interface PanelProps {
   colorIndex: (plantId: string, fallback: number) => number;
   /** Name the plants even when one is shown (the project has several) */
   showLegend: boolean;
-  serverPlot: () => Promise<Blob>;
+  serverPlot: (opts: PlotOptions) => Promise<Blob>;
   onChange: (patch: Partial<Panel>) => void;
   onRemove: () => void;
 }
@@ -666,7 +779,7 @@ function SensitivityPanel({ panel, parameters, showRemove, compact, label, isTic
                   }}
                   labelStyle={{ color: "var(--text)" }}
                 />
-                {(curves.length > 1 || showLegend) && <Legend verticalAlign="top" height={28} />}
+                {showLegend && <Legend verticalAlign="top" height={28} />}
                 {curves.map((c, i) => (
                   <Line key={c.pid} type="monotone" dataKey={c.pid} name={c.plant} stroke={COLORS[colorIndex(c.pid, i) % COLORS.length]} strokeWidth={2} dot={false} connectNulls />
                 ))}

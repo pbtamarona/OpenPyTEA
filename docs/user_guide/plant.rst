@@ -21,12 +21,12 @@ Creating a ``Plant``
 
 .. code-block:: python
 
-   from openpytea import Plant, Equipment
+   from openpytea import Plant, PlantConfig, Equipment
 
    # Define equipment first (see Equipment guide)
    # hx, comp1, comp2 = Equipment(...)
 
-   config = {
+   config: PlantConfig = {
        "plant_name": "Demo Plant",                  # used in plots
        # Basic plant information
        "process_type": "Fluids",                    # "Solids" | "Fluids" | "Mixed"
@@ -66,8 +66,10 @@ Creating a ``Plant``
 
        # Additional CAPEX and OPEX
        "working_capital": None,                     # USD; defaults to 15% of FCI
-       "additional_capex_cost": [500_000, 200_000], # one-off CAPEX events during operation
-       "additional_capex_years": [8, 15],           # years in which they occur
+       # One-off CAPEX events during operation, by name, and the year of each
+       # (unnamed matching lists, [500_000, 200_000] and [8, 15], also work)
+       "additional_capex_cost": {"compressor_overhaul": 500_000, "catalyst_replacement": 200_000},
+       "additional_capex_years": {"compressor_overhaul": 8, "catalyst_replacement": 15},
 
        # Depreciation (optional; defaults to straight-line if omitted)
        "depreciation": {
@@ -80,6 +82,16 @@ Creating a ``Plant``
    demo_plant = Plant(config)
    print(demo_plant)
    demo_plant.calculate_all(print_results=True)
+
+The ``config: PlantConfig`` annotation is optional: ``Plant`` accepts any plain
+dict, as before. With it, your editor (VS Code, PyCharm) completes the setting
+names and values such as ``"country"`` and flags typos like
+``"interst_rate"`` before you run anything; otherwise a misspelled key is
+silently ignored and its default is used. ``OpexInput``, ``ProductInput``,
+``Uncertainty`` and ``Dependency`` do the same for nested entries you build
+separately, e.g. ``steam: OpexInput = {"consumption": 4.0e5, "price": 0.02}``.
+In VS Code, typos are only underlined with ``python.analysis.typeCheckingMode``
+set to ``"basic"`` or stricter.
 
 
 Updating configuration
@@ -98,6 +110,22 @@ merged recursively, so unspecified sub-keys are preserved:
        },
    })
    plant.calculate_all()
+
+To remove a nested entry, set it to ``None``. This works for a whole item or a
+single field:
+
+.. code-block:: python
+
+   plant.update_configuration({
+       "variable_opex_inputs": {"steam": None},                    # drop steam
+       "plant_products": {"H2": {"production_uncertainty": None}}, # drop one field
+       "fixed_capital_factors": {"contingency": None},
+   })
+
+A top-level ``None`` (e.g. ``"loc_factor": None``) still just sets that
+setting to ``None``. If you remove an item that another item's dependency
+points at, ``update_configuration`` warns you; remove that dependency too
+(in the same call or a later one), or the analyses will raise an error.
 
 ``plant.config`` is a snapshot of the configuration as given at creation:
 ``update_configuration()`` does not change it. For the current settings use
@@ -225,6 +253,12 @@ Configuration reference
    * - ``production_ramp``
      - ``[0, 0, 0.4, 0.8]``
      - Capacity fractions by project year. Years beyond the list default to 1.0.
+   * - ``fixed_opex_ramp``
+     - ``None``
+     - Fraction of the annual fixed OPEX charged by project year (≥ 0; above 1.0 for start-up overspend). Years beyond the list default to 1.0. ``None``: full fixed OPEX from the first production year, none during construction.
+   * - ``variable_opex_ramp``
+     - ``None``
+     - Fraction of the annual variable OPEX charged by project year, same rules as ``fixed_opex_ramp``. ``None``: follows ``production_ramp``.
    * - ``depreciation``
      - ``{}``
      - Depreciation settings (method, life, etc.) — see :ref:`depreciation`.
@@ -778,6 +812,8 @@ Three methods are supported:
            "macrs_class": 7,           # recovery period in years
        }
    })
+
+Depreciation starts when the plant is placed in service. ``service_start_year`` (a 0-based year index) sets that year; if omitted, it is the first year with production above zero in ``production_ramp`` (year 2 with the default ramp), including ramp-up years below full capacity. When ``life`` is omitted it defaults to ``min(15, project_lifetime - service_start_year)``.
 
 .. note::
 

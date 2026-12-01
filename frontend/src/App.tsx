@@ -9,7 +9,7 @@ import {
   newProject, getExamples, loadExample, runCalculations,
   getProject, activatePlant, addPlant,
 } from "./api/client";
-import type { ExamplePreset } from "./api/client";
+import type { ExampleAutoRun, ExamplePreset, LoadResult } from "./api/client";
 import ComparePage from "./pages/ComparePage";
 import { projectComparison } from "./plantSources";
 import WelcomePage from "./pages/WelcomePage";
@@ -17,15 +17,15 @@ import ProjectPage from "./pages/ProjectPage";
 import { openDocs } from "./docs";
 import AppFooter from "./components/AppFooter";
 import type {
-  CalculationResults, ComparedPlant, PlantInput, ProjectOverview,
+  CalculationResults, ComparedPlant, ProjectOverview,
 } from "./types";
 import "./App.css";
 
 const TABS = ["Project", "Plant Config", "Equipment", "Results", "Analysis", "Monte Carlo", "Compare"] as const;
 const PROJECT_EXT = "openpytea";
-// Tabs whose results live in the page itself: one page per plant, kept
-// mounted (just hidden) after its first visit, so switching tabs or plants
-// doesn't discard a plant's results
+// Tabs whose results live in the page itself: one page for the whole
+// project, kept mounted (just hidden) after its first visit, so switching
+// tabs or the open plant doesn't discard its results
 const KEEP_ALIVE = new Set<string>(["Analysis", "Monte Carlo"]);
 // Tabs where the header plant switcher is hidden: they have their own
 // picker (Analysis and Monte Carlo: the plant checkboxes), or, like
@@ -54,20 +54,37 @@ const basename = (path: string | null): string => {
 function App() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Project");
   const [project, setProject] = useState<ProjectOverview | null>(null);
-  // Keep-alive pages visited so far, as "<tab>|<plant id>"
+  // Keep-alive tabs visited so far in this project
   const [kept, setKept] = useState<string[]>([]);
   // Bumped when a different project loads (new / open): remounts the
-  // Project tab so its form starts from the new project's details.
+  // Project tab so its form starts from the new project's details, and
+  // drops the Analysis and Monte Carlo pages (and their results).
   const [projectEpoch, setProjectEpoch] = useState(0);
   const resetProjectView = () => {
     setProject(null);
     setProjectEpoch((n) => n + 1);
+    setKept([]);
+    setRun(null);
   };
   const [results, setResults] = useState<CalculationResults | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [examples, setExamples] = useState<ExamplePreset[]>([]);
   const [examplesOpen, setExamplesOpen] = useState(false);
+  // The project's analyses (the file's "analysis" block): loaded from an
+  // opened project or example, and updated whenever an analysis is run, so
+  // File ▸ Save keeps them. The Analysis and Monte Carlo pages run the
+  // loaded ones when they mount, right after loading.
+  const [run, setRun] = useState<ExampleAutoRun | null>(null);
+  const runRef = useRef(run);
+  runRef.current = run;
+  /** Record the settings and plants of an analysis just run. */
+  const recordRun = useCallback((patch: Partial<ExampleAutoRun>) => {
+    setRun((prev) => {
+      const cur = prev ?? { analysis: {}, sensitivity_plants: [], tornado_plants: [], monte_carlo_plants: [] };
+      return { ...cur, ...patch, analysis: { ...cur.analysis, ...patch.analysis } };
+    });
+  }, []);
   const [brandOpen, setBrandOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [dark, setDark] = useState(() => {
@@ -75,9 +92,7 @@ function App() {
     if (saved) return saved === "dark";
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
-  // Plants imported on the Compare tab (from saved files); the project's
-  // own plants are always compared (projectCompared, loaded on the tab)
-  const [comparedPlants, setComparedPlants] = useState<ComparedPlant[]>([]);
+  // The project's plants, compared on the Compare tab (loaded on the tab)
   const [projectCompared, setProjectCompared] = useState<ComparedPlant[]>([]);
   // Plants unticked on the Compare tab
   const [compareHidden, setCompareHidden] = useState<Set<string>>(new Set());
@@ -87,29 +102,20 @@ function App() {
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
-  // Colours follow the project's plant order (as on Analysis and Monte
-  // Carlo); imported plants come after the project's plants
+  // Colours follow the project's plant order (as on Analysis and Monte Carlo)
   const compareColorIndex = (id: string, fallback: number) => {
-    const plants = project?.plants ?? [];
-    const i = plants.findIndex((p) => `project:${p.id}` === id);
-    if (i >= 0) return i;
-    const j = comparedPlants.findIndex((p) => p.id === id);
-    return j >= 0 ? plants.length + j : fallback;
+    const i = (project?.plants ?? []).findIndex((p) => `project:${p.id}` === id);
+    return i >= 0 ? i : fallback;
   };
   const [showWelcome, setShowWelcome] = useState(true);
   const [inTauri, setInTauri] = useState(false);
 
-  // Project file state.
-  //   dirty           = user edited inputs (equipment / plant config)
-  //                     since the last save / load. Used for the
-  //                     "Load an example anyway?" switch-prompt.
-  //   comparisonDirty = user added/removed compared plants since the
-  //                     last save / load. NOT used for switch-prompts
-  //                     (would block the typical multi-example
-  //                     comparison flow) but IS checked on app close.
+  // Project file state. dirty = user edited inputs (equipment / plant
+  // config) since the last save / load; it drives the unsaved-changes
+  // prompts. Running analyses doesn't count (an example's auto-run would
+  // otherwise mark it edited straight away).
   const [currentPath, setCurrentPath] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [comparisonDirty, setComparisonDirty] = useState(false);
   const markDirty = useCallback(() => setDirty(true), []);
 
   // Close-confirmation modal state (Tauri-only: triggered when the
@@ -123,12 +129,8 @@ function App() {
   // need to read freshly. Reassigning a ref in render is safe — these
   // are not part of React's render output.
   const dirtyRef = useRef(dirty);
-  const comparisonDirtyRef = useRef(comparisonDirty);
-  const comparedPlantsRef = useRef(comparedPlants);
   const currentPathRef = useRef(currentPath);
   dirtyRef.current = dirty;
-  comparisonDirtyRef.current = comparisonDirty;
-  comparedPlantsRef.current = comparedPlants;
   currentPathRef.current = currentPath;
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -166,11 +168,6 @@ function App() {
     } finally {
       setLoadingMsg(null);
     }
-  };
-
-  const removeFromComparison = (id: string) => {
-    setComparedPlants((prev) => prev.filter((p) => p.id !== id));
-    setComparisonDirty(true);
   };
 
   useEffect(() => {
@@ -224,22 +221,12 @@ function App() {
     });
   }, [showWelcome]);
 
-  const activePlantId = project?.active_plant_id ?? null;
   useEffect(() => {
-    if (!KEEP_ALIVE.has(tab) || !activePlantId) return;
-    const k = `${tab}|${activePlantId}`;
-    setKept((prev) => (prev.includes(k) ? prev : [...prev, k]));
-  }, [tab, activePlantId]);
-  /** Plants with a kept page on tab `t` (plus the one being shown), limited
-      to plants of the current project — a new/opened project or a deleted
-      plant drops its pages. */
-  const keptPlants = (t: string): string[] => {
-    const inProject = new Set(project?.plants.map((p) => p.id) ?? []);
-    const ids = kept.filter((k) => k.startsWith(`${t}|`)).map((k) => k.slice(t.length + 1));
-    if (tab === t && activePlantId && !ids.includes(activePlantId)) ids.push(activePlantId);
-    return ids.filter((id) => inProject.has(id));
-  };
-  const shown = (t: string, plantId: string) => tab === t && plantId === activePlantId;
+    if (!KEEP_ALIVE.has(tab)) return;
+    setKept((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
+  }, [tab]);
+  /** A keep-alive page is mounted once visited (or while shown). */
+  const mounted = (t: string) => !!project && (kept.includes(t) || tab === t);
 
   // Keep the project overview (plant names, metrics) current: plant names
   // change on Plant Config and metrics on Results, so refetch on tab change.
@@ -281,11 +268,8 @@ function App() {
   // window.confirm is suppressed in Tauri's WebKit webview, so use the
   // native ask dialog when running inside Tauri and fall back to
   // window.confirm in browser-dev.
-  const confirmIfDirty = async (verb: string, includeComparison = false): Promise<boolean> => {
-    // Comparison-only changes are deliberately excluded from switch-prompts
-    // (open / load-example keep the comparison list), but must count for
-    // flows that destroy it — New — and for app close.
-    if (!(dirty || (includeComparison && comparisonDirty))) return true;
+  const confirmIfDirty = async (verb: string): Promise<boolean> => {
+    if (!dirty) return true;
     const message = `You have unsaved changes. ${verb} anyway?`;
     if (await detectTauri()) {
       const { ask } = await import("@tauri-apps/plugin-dialog");
@@ -299,14 +283,11 @@ function App() {
   };
 
   const handleNew = useCallback(async () => {
-    // includeComparison: New wipes comparedPlants, unlike open/load-example.
-    if (!(await confirmIfDirty("Start a new project", true))) return;
+    if (!(await confirmIfDirty("Start a new project"))) return;
     try {
       setLoadingMsg("Creating new project…");
       await newProject();
       setCurrentPath(null);
-      setComparedPlants([]);
-      setComparisonDirty(false);
       setDirty(false);
       setResults(null);
       setError(null);
@@ -318,34 +299,19 @@ function App() {
     } finally {
       setLoadingMsg(null);
     }
-  }, [dirty, comparisonDirty]);
+  }, [dirty]);
 
-  /** Restore the imported compared plants from a parsed save-file. UUIDs
-      are regenerated; everything else is taken verbatim. */
-  const restoreComparedPlants = (parsed: unknown): ComparedPlant[] => {
-    const file = parsed as {
-      compared_plants?: unknown; plants?: { name?: string }[]; plant?: { plant_name?: string };
-    };
-    const arr = file.compared_plants;
-    if (!Array.isArray(arr)) return [];
-    // Older files listed the project's own plants here too; those are now
-    // compared automatically
-    const own = new Set(
-      Array.isArray(file.plants) ? file.plants.map((p) => p.name) : [file.plant?.plant_name],
-    );
-    return arr.filter((p: { name?: string }) => !own.has(p?.name)).map((p: unknown) => {
-      const obj = p as {
-        name?: string; currency?: string;
-        results?: CalculationResults; source?: PlantInput;
-      };
-      return {
-        id: crypto.randomUUID(),
-        name: obj.name ?? "Plant",
-        currency: obj.currency ?? "$",
-        results: obj.results as CalculationResults,
-        source: obj.source,
-      };
-    }).filter((p) => p.results != null);
+  /** After a project or example has loaded and been calculated: keep its
+      analyses and start them; the Analysis and Monte Carlo pages are
+      mounted now (hidden) and run in the background. */
+  const startRuns = (loaded: LoadResult, title?: string) => {
+    setRun(loaded.autorun);
+    const msgs = [...loaded.notes];
+    if (loaded.autorun) {
+      setKept(["Analysis", "Monte Carlo"]);
+      msgs.unshift(`${title ? `Loaded ${title}. Its` : "The project's saved"} analyses are running in the background; see the Analysis and Monte Carlo tabs.`);
+    }
+    setNotice(msgs.length ? msgs.join(" ") : null);
   };
 
   /** Load a project file at a known path (Tauri only). Shared between
@@ -358,13 +324,10 @@ function App() {
       // disk) without granting the webview filesystem access.
       const { invoke } = await import("@tauri-apps/api/core");
       const text = await invoke<string>("read_project_text", { path });
-      const parsed = JSON.parse(text);
 
       setLoadingMsg("Loading project…");
-      await loadProjectFromText(text);
+      const loaded = await loadProjectFromText(text);
 
-      setComparedPlants(restoreComparedPlants(parsed));
-      setComparisonDirty(false);
       setCurrentPath(path);
       setDirty(false);
       setError(null);
@@ -385,6 +348,7 @@ function App() {
       } catch {
         setResults(null);
       }
+      startRuns(loaded);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Open failed");
     } finally {
@@ -416,15 +380,7 @@ function App() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      await loadProject(file);
-      // Restore the comparison list from the file, like the Tauri path does.
-      try {
-        const parsed = JSON.parse(await file.text());
-        setComparedPlants(restoreComparedPlants(parsed));
-      } catch {
-        setComparedPlants([]);
-      }
-      setComparisonDirty(false);
+      const loaded = await loadProject(file);
       setCurrentPath(file.name); // browser only gives us a basename
       setDirty(false);
       setResults(null);
@@ -437,31 +393,33 @@ function App() {
       } catch {
         // the open plant can't be calculated yet
       }
+      startRuns(loaded);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Load failed");
     }
     e.target.value = "";
   };
 
-  /** Serialize the full project (backend state + compared plants) to JSON.
+  /** Serialize the full project to JSON: the backend's project plus the
+      project's analysis block (each analysis' plants by name), so opening
+      the file (in the app, or with openpytea run) runs them again.
       Shared by the Tauri file write and the browser blob download so both
       produce identical files. */
   const buildProjectText = async (): Promise<string> => {
     const backendData = await saveProject() as Record<string, unknown>;
-    // Read compared plants via ref so we always serialize the latest list,
-    // even when this function is called from a memoized handler whose
-    // closure captured an older `comparedPlants` value.
-    const cps = comparedPlantsRef.current;
-    const full = {
-      ...backendData,
-      compared_plants: cps.map((p) => ({
-        name: p.name,
-        currency: p.currency,
-        results: p.results,
-        source: p.source,
-      })),
+    const r = runRef.current;
+    if (!r || Object.keys(r.analysis).length === 0) return JSON.stringify(backendData, null, 2);
+    const names = new Map((await getProject()).plants.map((p) => [p.id, p.name]));
+    const plantsOf: Record<string, string[]> = {
+      sensitivity: r.sensitivity_plants, tornado: r.tornado_plants, monte_carlo: r.monte_carlo_plants,
     };
-    return JSON.stringify(full, null, 2);
+    const analysis = Object.fromEntries(Object.entries(r.analysis).map(([key, cfg]) => [
+      key,
+      key in plantsOf && cfg && typeof cfg === "object"
+        ? { ...cfg, plants: plantsOf[key].map((id) => names.get(id)).filter(Boolean) }
+        : cfg,
+    ]));
+    return JSON.stringify({ ...backendData, analysis }, null, 2);
   };
 
   const writeProjectTo = async (path: string) => {
@@ -487,7 +445,6 @@ function App() {
         await writeProjectTo(path);
         setCurrentPath(path);
         setDirty(false);
-        setComparisonDirty(false);
         return true;
       } else {
         // Browser fallback: blob download. Uses the same envelope as the
@@ -501,7 +458,6 @@ function App() {
         a.click();
         URL.revokeObjectURL(url);
         setDirty(false);
-        setComparisonDirty(false);
         return true;
       }
     } catch (e: unknown) {
@@ -518,7 +474,6 @@ function App() {
     try {
       await writeProjectTo(currentPath);
       setDirty(false);
-      setComparisonDirty(false);
       return true;
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -569,18 +524,18 @@ function App() {
 
   const handleLoadExample = async (id: string) => {
     setExamplesOpen(false);
+    // An example is a whole project (all plants of a case study), so it
+    // replaces the open one, as File ▸ Open does
+    if (!(await confirmIfDirty("Load an example"))) return;
     try {
       setLoadingMsg("Loading example…");
-      // The example becomes a new plant of the current project (or takes
-      // over an untouched blank plant), so nothing is discarded and no
-      // unsaved-changes prompt is needed. It only counts as an edit of a
-      // project that has a file — an untitled project assembled from
-      // examples shouldn't nag on quit, as before.
-      await loadExample(id);
-      if (currentPathRef.current) setDirty(true);
+      const loaded = await loadExample(id);
+      setCurrentPath(null);
+      setDirty(false);
       setError(null);
+      resetProjectView();
       setRefreshKey((k) => k + 1);
-      setTab("Plant Config");
+      setTab("Project");
 
       setLoadingMsg("Calculating…");
       try {
@@ -589,6 +544,8 @@ function App() {
       } catch {
         setResults(null);
       }
+
+      startRuns(loaded, loaded.title ?? undefined);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load example");
     } finally {
@@ -683,9 +640,9 @@ function App() {
       if (!(await detectTauri())) return;
       const { listen } = await import("@tauri-apps/api/event");
       const un = await listen("request-close", () => {
-        const d = dirtyRef.current, cd = comparisonDirtyRef.current;
-        console.log("[close] request-close received; dirty=", d, "comparisonDirty=", cd);
-        if (d || cd) {
+        const d = dirtyRef.current;
+        console.log("[close] request-close received; dirty=", d);
+        if (d) {
           setCloseConfirmOpen(true);
         } else {
           // No unsaved work — just quit.
@@ -769,13 +726,7 @@ function App() {
       <div className="modal" style={{ maxWidth: 440 }}>
         <h2>Unsaved Changes</h2>
         <p style={{ marginTop: 0, color: "var(--text-secondary)", fontSize: 14, lineHeight: 1.5 }}>
-          You have unsaved work
-          {dirty && comparisonDirty
-            ? " (edited inputs and an unsaved comparison)"
-            : dirty
-              ? " (edited inputs)"
-              : " (unsaved comparison)"}
-          . Do you want to save before quitting?
+          You have unsaved changes to the inputs. Do you want to save before quitting?
         </p>
         <div className="modal-actions">
           <button className="btn-secondary" onClick={handleCloseCancel}>Cancel</button>
@@ -835,7 +786,7 @@ function App() {
         <div className="header-actions">
           {/* Hidden on the tabs that have their own picker */}
           {project && project.plants.length > 1 && !PAGES_WITH_PICKER.has(tab) && (
-            <label className="plant-switcher" title="Plant that Plant Config, Equipment, Results, Analysis and Monte Carlo work on">
+            <label className="plant-switcher" title="Plant that Plant Config, Equipment and Results work on">
               Plant
               <select value={project.active_plant_id} onChange={(e) => handleSwitchPlant(e.target.value)}>
                 {project.plants.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -923,27 +874,23 @@ function App() {
             onSwitchPlant={handleSwitchPlant}
           />
         )}
-        {keptPlants("Analysis").map((id) => (
-          <div key={id} hidden={!shown("Analysis", id)}>
-            <AnalysisPage setError={setError} setNotice={setNotice} project={project} active={shown("Analysis", id)} />
+        {mounted("Analysis") && (
+          <div key={`analysis-${projectEpoch}`} hidden={tab !== "Analysis"}>
+            <AnalysisPage setError={setError} setNotice={setNotice} project={project} active={tab === "Analysis"} autoRun={run ?? undefined} onRan={recordRun} />
           </div>
-        ))}
-        {keptPlants("Monte Carlo").map((id) => (
-          <div key={id} hidden={!shown("Monte Carlo", id)}>
-            <MonteCarloPage setError={setError} setNotice={setNotice} project={project} />
+        )}
+        {mounted("Monte Carlo") && (
+          <div key={`mc-${projectEpoch}`} hidden={tab !== "Monte Carlo"}>
+            <MonteCarloPage setError={setError} setNotice={setNotice} project={project} autoRun={run ?? undefined} onRan={recordRun} />
           </div>
-        ))}
+        )}
         {tab === "Compare" && (
           <ComparePage
             projectPlants={projectCompared}
             notCalculated={project?.plants.filter((p) => p.metrics == null).map((p) => p.name) ?? []}
-            plants={comparedPlants}
             hidden={compareHidden}
             onToggle={toggleCompared}
             colorIndex={compareColorIndex}
-            onRemove={removeFromComparison}
-            onImport={(plant) => setComparedPlants((prev) => [...prev, plant])}
-            setError={setError}
           />
         )}
       </main>

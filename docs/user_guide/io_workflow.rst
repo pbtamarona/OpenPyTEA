@@ -272,7 +272,7 @@ Each analysis block (and each sensitivity case) also accepts a
 ``"plot_args"`` dict passed to its plotting function, e.g.
 ``"plot_args": {"figsize": [3, 2]}``, for a sensitivity case
 ``{"x_axis": "value"}`` to plot against actual parameter values instead of
-%, or, for ``monte_carlo``, ``{"bins": 50, "show_fit": false}``. ``"plot_inputs"`` may likewise be a
+%, or, for ``monte_carlo``, ``{"bins": 50, "percentiles": [5, 50, 95]}``. ``"plot_inputs"`` may likewise be a
 dict of :func:`~openpytea.plotting.plot_monte_carlo_inputs` arguments
 instead of ``true``, e.g. ``{"category": "economic", "bins": 30}`` to save
 only the economic grid.
@@ -389,6 +389,65 @@ unchanged. Use :func:`~openpytea.io.load_openpytea_config` directly if you
 only need the parsed config dict (e.g. to validate a file before running
 it). See ``examples/input_configs/smr_combined.json`` for a full example.
 
+.. _multi-plant-project-files:
+
+Multi-plant project files
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``run_openpytea()`` also runs a whole **project**: several plants in one
+file, the format the desktop app saves (``.openpytea``) and uses for its
+example case studies (``backend/app/presets/case_study_*.json``). The app
+saves the project's analyses in the file's ``analysis`` block and runs them
+again when it opens the file, so a project moves between the app, the
+command line and Python with its analyses. Instead of top-level
+``equipment`` and ``plant`` blocks, the file has a ``plants`` list, each
+entry with its own ``equipment`` and ``plant`` blocks:
+
+.. code-block:: json
+
+   {
+     "plants": [
+       { "name": "Steam Reforming", "equipment": [ "..." ], "plant": { "...": "..." } },
+       { "name": "Methane Pyrolysis", "equipment": [ "..." ], "plant": { "...": "..." } },
+       { "name": "Water Electrolysis", "equipment": [ "..." ], "plant": { "...": "..." } }
+     ],
+     "analysis": {
+       "levelized_cost": { "run": true },
+       "sensitivity": { "run": true, "cases": [ "..." ],
+                        "plants": ["Steam Reforming", "Methane Pyrolysis", "Water Electrolysis"] },
+       "tornado": { "run": true, "args": { "...": "..." }, "plants": ["Methane Pyrolysis"] },
+       "monte_carlo": { "run": true, "metric": ["LCOP"],
+                        "plants": ["Steam Reforming", "Methane Pyrolysis", "Water Electrolysis"] }
+     },
+     "output": { "save_json": true, "save_plots": true }
+   }
+
+* ``analysis`` is the project's analysis block, in the same format as
+  above, run on every plant. Without it, the plants are only calculated
+  and their three result files written.
+* The ``sensitivity``, ``tornado`` and ``monte_carlo`` sections may list
+  the plants they run on under ``plants``, by plant name (each plant's
+  ``plant_name``). A section without ``plants`` runs on every plant, each
+  on its own.
+* When a section lists two or more plants, it is also run for those plants
+  together: the sensitivity cases with one curve per plant (as in
+  :ref:`Comparing multiple scenarios <comparing-multiple-scenarios>`), the
+  tornado once per plant, and the Monte Carlo simulation plotted as
+  overlaid histograms and cumulative distributions, reusing each plant's
+  own run. A plant without a case's parameter shows as a flat line at its
+  baseline; its own results leave that case out. A case whose parameter
+  none of its plants has is an error.
+* ``output`` is shared by all plants. Other keys, such as the app's
+  ``project`` details and ``active_plant``, are ignored.
+
+Each plant's results and plots go to a subfolder named after the plant,
+and the comparisons to a ``comparison`` subfolder, as
+``comparison_results.json`` plus ``sensitivity_{case}``,
+``tornado_{plant}``, ``monte_carlo_{metric}`` and
+``monte_carlo_cumulative_{metric}`` plots. The returned dict is
+``{"plants": {plant name: results}, "comparison": {"sensitivity": ...,
+"tornado": ..., "monte_carlo": ...}}``.
+
 The ``openpytea`` command
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -405,6 +464,18 @@ all:
 
 ``--output-dir``/``-o`` is optional — omit it to fall back to the config's
 own ``output.directory`` (or ``"results"`` if that isn't set either).
+
+A :ref:`project file <multi-plant-project-files>` runs the same way, for
+example one of the desktop app's case studies:
+
+.. code-block:: console
+
+   $ openpytea run backend/app/presets/case_study_1.json -o outputs/cs1
+   Steam Reforming: ran monte_carlo, sensitivity
+   Methane Pyrolysis: ran monte_carlo, sensitivity, tornado
+   Water Electrolysis: ran monte_carlo, sensitivity
+   Compared across plants: monte_carlo, sensitivity
+   Results written to: outputs/cs1 (one folder per plant, plus comparison)
 
 The other three functions are available as their own subcommands, for
 running a single stage of the pipeline:
@@ -474,8 +545,8 @@ compare them on the same figure:
    smr_mc = load_results("outputs/smr_results/Steam Reforming_analysis_results.json")["monte_carlo"]
    aec_mc = load_results("outputs/aec_results/Electrolysis_analysis_results.json")["monte_carlo"]
 
-   from openpytea.plotting import plot_multiple_monte_carlo
-   plot_multiple_monte_carlo(data_list=[smr_mc, aec_mc], metric="LCOP", bins=30)
+   from openpytea.plotting import plot_monte_carlo
+   plot_monte_carlo([smr_mc, aec_mc], metric="LCOP", bins=30)
 
 See also
 --------

@@ -5,7 +5,8 @@ OpenPyTEA includes a graphical user interface (GUI) that lets you perform
 a complete techno-economic assessment — equipment costing, plant
 configuration, results, sensitivity/tornado analysis, Monte Carlo, and
 multi-plant comparison — without writing any Python code. Every chart can
-be downloaded as the same figure the library draws in Jupyter.
+be downloaded as the same figure the library draws in Jupyter, with grid
+lines when the chart's grid toggle (#) is on.
 
 Installing
 ----------
@@ -81,23 +82,28 @@ The tabs follow the TEA workflow:
      - Sensitivity plots (several panels, several plants) and tornado
        diagrams.
    * - Monte Carlo
-     - Uncertainty analysis with histograms and summary statistics, for one
-       or several plants.
+     - Uncertainty analysis with summary statistics and, per metric, a
+       histogram or cumulative distribution with editable percentile
+       markers (P10/P50/P90 by default), for one or several plants.
    * - Compare
      - Side-by-side capital cost, OPEX, levelized cost, NPV and IRR of the
        project's plants.
 
 A typical session:
 
-1. **Examples** → pick a case study (or build a plant in the Equipment and
-   Plant Config tabs).
-2. **Results** → **Run Calculations**.
-3. Add more plants (**Examples** again, or **+ Add Plant** on the Project
-   tab).
-4. **Analysis** / **Monte Carlo** → tick the plants to overlay, then run.
+1. **Examples** → pick a case study. It opens as a new project with all
+   of the case study's plants calculated and its sensitivity, tornado and
+   Monte Carlo analyses already run (or build a plant yourself in the
+   Equipment and Plant Config tabs).
+2. **Results** → **Run Calculations** after changing inputs.
+3. Add more plants with **+ Add Plant** on the Project tab, and see the open plant's process flow diagram below the plants (double-click a plant to open it), where you upload an image (saved in the project file; the window minimizes, or maximizes to full screen).
+4. **Analysis** / **Monte Carlo** → tick the plants to overlay, then run. These tabs cover the whole project, whichever plant is open: every calculated plant starts ticked, and their results stay when you open another plant. In a sensitivity, a plant without the varied parameter is a flat line.
 5. **Compare** → see all calculated plants side by side.
 6. **File** ▸ **Save As…** to keep the whole project in a ``.openpytea``
-   file.
+   file, including the analyses you ran: opening it again re-runs them,
+   and ``openpytea run`` or :func:`~openpytea.io.run_openpytea` run the
+   same file from the command line or Python (see
+   :ref:`multi-plant-project-files`).
 
 The **File** menu (``Ctrl`` on Windows, ``⌘`` on macOS):
 
@@ -113,10 +119,13 @@ The **File** menu (``Ctrl`` on Windows, ``⌘`` on macOS):
      - Start an empty project.
    * - Open Project…
      - ``Ctrl+O``
-     - Open a ``.openpytea`` file.
+     - Open a ``.openpytea`` file (or a project ``.json``) and re-run the
+       analyses saved with it.
    * - Save / Save As…
      - ``Ctrl+S`` / ``Ctrl+Shift+S``
-     - Save the project.
+     - Save the project: its plants and the last sensitivity, tornado and
+       Monte Carlo run (settings and the plants ticked), as the file's
+       ``analysis`` block.
    * - Save as JSON Files…
      - ``Ctrl+Shift+E``
      - Write the three ``run_tea`` result files of the open plant.

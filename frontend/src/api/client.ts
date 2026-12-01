@@ -40,11 +40,18 @@ const getBase = (): Promise<string> =>
     throw e;
   }));
 
+/** Options a chart passes to its library-rendered download */
+export interface PlotOptions {
+  /** The chart's grid toggle: draw matching grid lines in the figure */
+  grid?: boolean;
+}
+
 // Fetch a matplotlib-rendered figure (PNG) from the backend — the exact
 // rendering the library produces in Jupyter. GET when no body is given.
-export async function fetchPlotPng(path: string, body?: unknown): Promise<Blob> {
+export async function fetchPlotPng(path: string, body?: unknown, opts?: PlotOptions): Promise<Blob> {
   const base = await getBase();
-  const res = await fetch(`${base}${path}`, body === undefined ? undefined : {
+  const url = opts?.grid ? `${path}${path.includes("?") ? "&" : "?"}grid=true` : path;
+  const res = await fetch(`${base}${url}`, body === undefined ? undefined : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -92,6 +99,15 @@ export const runCalculations = () =>
   request<CalculationResults>("/plant/calculate", { method: "POST" });
 
 // Analysis
+/** analysis.cash_flow_data: one cumulative curve per plant */
+export interface CashFlowCurve {
+  plant: string;
+  years: number[];
+  cumulative: number[];
+  breakeven_year: number | null;
+}
+export const runCashFlow = (params: { extra_plants?: PlantInput[]; include_active?: boolean }) =>
+  request<{ curves: CashFlowCurve[] }>("/analysis/cash-flow", { method: "POST", body: JSON.stringify(params) });
 export const getSensitivityParameters = () => request<string[]>("/analysis/sensitivity/parameters");
 export const runSensitivity = (params: {
   parameter: string; plus_minus_value: number; n_points: number; metric: string;
@@ -121,6 +137,8 @@ export const duplicatePlant = (id: string) =>
   request<ProjectOverview>(`/project/plants/${id}/duplicate`, { method: "POST" });
 export const renamePlant = (id: string, name: string) =>
   request<ProjectOverview>(`/project/plants/${id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+export const setPlantPfd = (id: string, image: string | null) =>
+  request<ProjectOverview>(`/project/plants/${id}/pfd`, { method: "PUT", body: JSON.stringify({ image }) });
 export const deletePlant = (id: string) =>
   request<ProjectOverview>(`/project/plants/${id}`, { method: "DELETE" });
 export const getPlantSnapshot = (id: string) =>
@@ -148,7 +166,27 @@ export const exportPlantInput = () => request<ExportedFile>("/plant/export-input
 export const importAnalysisConfig = (data: unknown) =>
   request<AnalysisImport>("/analysis/import-config", { method: "POST", body: JSON.stringify({ data }) });
 
-export const loadProject = async (file: File) => {
+/** The project's analyses, run right after a project or example loads
+    (the file's "analysis" block): an analysis input block (the format
+    importAnalysisConfig reads) and the plants (ids) each analysis ticks.
+    Also the record of the analyses the app saves. */
+export interface ExampleAutoRun {
+  analysis: Record<string, unknown>;
+  sensitivity_plants: string[];
+  tornado_plants: string[];
+  monte_carlo_plants: string[];
+}
+
+/** What loading a project or example returns. */
+export interface LoadResult {
+  ok: boolean;
+  equipment_count: number;
+  active_plant_id: string | null;
+  autorun: ExampleAutoRun | null;
+  notes: string[];
+}
+
+export const loadProject = async (file: File): Promise<LoadResult> => {
   const base = await getBase();
   const form = new FormData();
   form.append("file", file);
@@ -172,7 +210,7 @@ export const loadProjectFromText = async (text: string) => {
   } catch {
     throw new Error("File is not valid JSON");
   }
-  return request<{ ok: boolean; equipment_count: number }>(
+  return request<LoadResult>(
     "/project/load_json",
     { method: "POST", body: JSON.stringify(parsed) },
   );
@@ -186,4 +224,4 @@ export interface ExamplePreset {
 }
 export const getExamples = () => request<ExamplePreset[]>("/project/examples");
 export const loadExample = (id: string) =>
-  request<{ ok: boolean; title: string; equipment_count: number }>(`/project/examples/${id}`, { method: "POST" });
+  request<LoadResult & { title: string | null }>(`/project/examples/${id}`, { method: "POST" });

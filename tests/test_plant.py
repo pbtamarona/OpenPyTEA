@@ -77,6 +77,26 @@ def test_simple_payback_counts_additional_capex_once(test_plant):
     )
 
 
+def test_flagged_metrics_charge_only_capex_the_cash_flow_spent(test_plant):
+    test_plant.update_configuration(
+        {"plant_products": {"hydrogen": {"price": 500.0}}}
+    )
+    test_plant.project_lifetime = np.array([15, 20])
+    base_roi = test_plant.calculate_roi()
+    base_spb = test_plant.calculate_simple_payback_time()
+
+    # Year 18 is past sample 0's lifetime: its cash flow never spends it,
+    # so neither may its flagged ROI and simple payback
+    test_plant.additional_capex_years = [18]
+    test_plant.additional_capex_cost = [200_000.0]
+    roi = test_plant.calculate_roi(additional_capex=True)
+    spb = test_plant.calculate_simple_payback_time(additional_capex=True)
+    assert roi[0] == pytest.approx(base_roi[0])
+    assert spb[0] == pytest.approx(base_spb[0])
+    assert roi[1] < base_roi[1]
+    assert spb[1] > base_spb[1]
+
+
 def test_plants_do_not_share_configuration(test_plant):
     base = deepcopy(test_plant.config)
     base["equipment"] = test_plant.equipment_list
@@ -96,6 +116,44 @@ def test_plants_do_not_share_configuration(test_plant):
 
     # Equipment objects stay shared, so later edits to them still apply
     assert a.equipment_list[0] is base["equipment"][0]
+
+
+def test_update_configuration_none_removes_nested_keys(test_plant):
+    unc = {"min": 40, "max": 60}
+    dep = {"depends_on": {"consumption:electricity": 0.5}}
+    test_plant.update_configuration({
+        "fixed_capital_factors": {"contingency": 0.2},
+        "plant_products": {"hydrogen": {"production_uncertainty": unc,
+                                        "production_dependency": dep}},
+    })
+    test_plant.update_configuration({
+        "variable_opex_inputs": {"water": None},
+        "plant_products": {"hydrogen": {"production_dependency": None}},
+        "fixed_capital_factors": {"contingency": None},
+    })
+    assert "water" not in test_plant.variable_opex_inputs
+    assert "contingency" not in test_plant.fixed_capital_factors
+    hydrogen = test_plant.plant_products["hydrogen"]
+    assert "production_dependency" not in hydrogen
+    # Removing a dependency must not wipe the item's own uncertainty
+    assert hydrogen["production_uncertainty"] == unc
+    test_plant.calculate_levelized_cost()
+
+
+def test_removing_a_dependency_parent_warns(test_plant):
+    dep = {"depends_on": {"consumption:water": 2.0}}
+    test_plant.update_configuration({
+        "variable_opex_inputs": {"electricity": {"consumption_dependency": dep}},
+    })
+    with pytest.warns(UserWarning, match="consumption:water"):
+        test_plant.update_configuration({"variable_opex_inputs": {"water": None}})
+
+    # Removing parent and dependency in one call is clean
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        test_plant.update_configuration({"variable_opex_inputs": {
+            "electricity": {"consumption_dependency": None},
+        }})
 
 
 def test_plant_calculate_all(test_plant):
@@ -283,6 +341,33 @@ def test_fixed_opex_charged_in_shutdown_year(test_plant):
     test_plant.calculate_cash_flow()
     fcop = float(test_plant.fixed_production_costs)
     assert np.isclose(test_plant.cash_cost_array[0][3], fcop)
+
+
+def test_opex_ramp_overrides(test_plant):
+    # Explicit ramps are fractions of the full annual cost, independent of
+    # production; > 1 models start-up overspend; years past the list are 1.
+    test_plant.production_ramp = [0, 0, 0.4, 0.8]
+    test_plant.fixed_opex_ramp = [0, 0.5, 1.2]
+    test_plant.variable_opex_ramp = [0, 0, 0.6]
+    test_plant.calculate_cash_flow()
+    fcop = float(test_plant.fixed_production_costs)
+    vcop = float(test_plant.variable_production_costs)
+    cash_cost = test_plant.cash_cost_array[0]
+
+    assert np.isclose(cash_cost[0], 0)
+    assert np.isclose(cash_cost[1], 0.5 * fcop)
+    assert np.isclose(cash_cost[2], 1.2 * fcop + 0.6 * vcop)
+    assert np.isclose(cash_cost[3], fcop + vcop)
+
+
+def test_opex_ramp_validation(test_plant):
+    test_plant.variable_opex_ramp = [0, -0.1]
+    with pytest.raises(ValueError, match="variable_opex_ramp must be >= 0"):
+        test_plant.calculate_npv()
+    test_plant.variable_opex_ramp = None
+    test_plant.fixed_opex_ramp = [1.0] * (test_plant.project_lifetime + 1)
+    with pytest.raises(ValueError, match="fixed_opex_ramp has"):
+        test_plant.calculate_npv()
 
 
 def test_working_capital_interest_defaults_to_zero(test_plant):
@@ -523,6 +608,19 @@ def test_default_depreciation_life_fits_usable_horizon():
     assert np.all(dep[:2] == 0)
 
 
+def test_depreciation_starts_with_production(test_plant):
+    # Default service start = first production year, not a fixed year 2
+    test_plant.capex_ramp = [0.2, 0.5, 0.2, 0.1]
+    test_plant.production_ramp = [0, 0, 0, 0, 0.4, 0.8]
+    test_plant.calculate_cash_flow()
+    dep = test_plant.depreciation_array[0]
+    assert np.all(dep[:4] == 0) and dep[4] > 0
+    # An explicit service_start_year still wins
+    test_plant.depreciation = {"service_start_year": 2}
+    test_plant.calculate_cash_flow()
+    assert test_plant.depreciation_array[0][2] > 0
+
+
 def test_user_depreciation_life_beyond_horizon_warns():
     from openpytea.plant import build_depreciation_array
 
@@ -617,12 +715,84 @@ def test_vectorized_lifetimes_match_scalar_runs(test_plant):
         assert np.isclose(mc_roi[i], scalar.calculate_roi())
 
 
+def test_named_additional_capex_matches_lists(test_plant):
+    # {name: value} dicts compute exactly what the old matching lists do;
+    # years may be a dict by name (any order) or a list in cost order
+    test_plant.additional_capex_cost = [100_000.0, 250_000.0]
+    test_plant.additional_capex_years = [5, 10]
+    test_plant.calculate_cash_flow()
+    by_list = test_plant.cash_flow.copy()
+
+    test_plant.additional_capex_cost = {"exploration": 100_000.0,
+                                        "catalyst": 250_000.0}
+    test_plant.additional_capex_years = {"catalyst": 10, "exploration": 5}
+    test_plant.calculate_cash_flow()
+    assert np.allclose(test_plant.cash_flow, by_list)
+
+    test_plant.additional_capex_years = [5, 10]
+    test_plant.calculate_cash_flow()
+    assert np.allclose(test_plant.cash_flow, by_list)
+    assert "roi_with_additional_capex" in test_plant.to_dict()["metrics"]
+
+
+def test_named_additional_capex_bar_segments(test_plant):
+    from openpytea.analysis import fixed_capital_data
+
+    def segments(plant):
+        data = fixed_capital_data(plant, additional_capex=True)
+        return data["components"][0]
+
+    test_plant.additional_capex_cost = [100_000.0, 250_000.0]
+    test_plant.additional_capex_years = [5, 10]
+    assert segments(test_plant)["Additional CAPEX"] == pytest.approx(350_000)
+
+    test_plant.additional_capex_cost = {"exploration": 100_000.0,
+                                        "catalyst": 250_000.0}
+    test_plant.additional_capex_years = {"exploration": 5, "catalyst": 10}
+    named = segments(test_plant)
+    assert "Additional CAPEX" not in named
+    assert named["Exploration"] == pytest.approx(100_000)
+    assert named["Catalyst"] == pytest.approx(250_000)
+
+
+def test_named_additional_capex_validation(test_plant):
+    test_plant.additional_capex_cost = {"exploration": 1.0}
+    test_plant.additional_capex_years = {"drilling": 5}
+    with pytest.raises(ValueError, match="same items"):
+        test_plant.calculate_npv()
+
+    test_plant.additional_capex_cost = [1.0]
+    test_plant.additional_capex_years = {"exploration": 5}
+    with pytest.raises(ValueError, match="is a dict but"):
+        test_plant.calculate_npv()
+
+
 def test_to_dict_with_multi_entry_additional_capex(test_plant):
-    # After calculate_cash_flow, additional_capex_cost is a numpy array;
-    # to_dict's truthiness check must not raise for 2+ entries
+    # to_dict's "has additional capex" check must not raise for 2+ entries
     test_plant.additional_capex_cost = [100_000, 100_000]
     test_plant.additional_capex_years = [5, 10]
     test_plant.calculate_npv()
 
     d = test_plant.to_dict()
     assert "roi_with_additional_capex" in d["metrics"]
+
+
+def test_plant_config_types_match_what_plant_reads():
+    from typing import get_args
+    from openpytea.plant import (
+        _SCALARS, Country, PlantConfig, ProjectUncertainties, Region,
+        _UNCERTAINTY_KEYS,
+    )
+
+    # A failure here means Plant gained or lost a setting: update the
+    # TypedDicts in plant.py to match
+    nested = {"equipment", "operator_hourly_rate", "project_uncertainties",
+              "variable_opex_inputs", "plant_products", "fixed_opex_factors",
+              "fixed_opex_components", "fixed_capital_factors",
+              "fixed_capital_components"}
+    assert set(PlantConfig.__annotations__) == set(_SCALARS) | nested
+    assert set(get_args(Country)) == set(Plant.locFactors)
+    assert set(get_args(Region)) == {
+        r for v in Plant.locFactors.values() if isinstance(v, dict) for r in v
+    }
+    assert set(ProjectUncertainties.__annotations__) == _UNCERTAINTY_KEYS

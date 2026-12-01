@@ -1,6 +1,6 @@
 [project]
 name = "OpenPyTEA"
-version = "3.2.2"
+version = "3.2.3"
 description = "OpenPyTEA: An open-source Python toolkit for techno-economic assessment of process plants with economic sensitivity and uncertainty evaluation"
 readme = "README.md"
 license = "MIT"
@@ -87,3 +87,15 @@ ignore = []
 
 [tool.ruff.format]
 quote-style = "double"
+
+# Type checking, read by VS Code's Pylance and by the pyright CLI
+# (`npx pyright` from the repo root)
+[tool.pyright]
+typeCheckingMode = "basic"
+pythonVersion = "3.10"
+venvPath = "."
+venv = ".venv"
+# The notebooks use `from openpytea.analysis import *` on purpose
+reportWildcardImportFromLibrary = false
+# Don't report type-check diagnostics in notebooks (they're user-facing examples)
+ignore = ["**/*.ipynb"]

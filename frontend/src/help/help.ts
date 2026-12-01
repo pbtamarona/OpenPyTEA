@@ -20,8 +20,9 @@ const GUI: Record<string, HelpEntry> = {
   "project.created": { text: "Set when the project was started (New Project). For a project file saved before projects had details, the date it was saved." },
   "project.description": { text: "Free text: scope, assumptions, data sources. Saved in the project file." },
   "project.plants": {
-    text: "Every plant of the project. Plant Config, Equipment, Results, Analysis and Monte Carlo work on the open plant (●); pick another with Open or the Plant dropdown.",
+    text: "Every plant of the project. Plant Config, Equipment and Results work on the open plant (●); pick another with Open or the Plant dropdown. Analysis, Monte Carlo and Compare cover the whole project: tick the plants to include there.",
   },
+  "project.pfd": { text: "An image of the plant's process flow diagram, saved in the project file. It shows the open plant (●); double-click a plant in the Plants table to open it. Minimize a window to its title bar; maximize (or double-click the image) to view it full screen, Esc to close." },
   "plant.rate_uncertainty": {
     text: "Monte Carlo distribution of the operator hourly rate (nested rate_uncertainty block). Pick a family and its parameters; None samples nothing.",
     doc: MC_KEYS,
@@ -35,7 +36,7 @@ const GUI: Record<string, HelpEntry> = {
     doc: MC_KEYS,
   },
   "plant.additional_capex": {
-    text: "One-off capital costs during the project (e.g. a replacement or a catalyst change): additional_capex_cost with the project year it is paid in (additional_capex_years, from 1). Charged in the cash flow in that year but never depreciated; years outside the project lifetime are ignored.",
+    text: "One-off capital costs during the project (e.g. a replacement or a catalyst change), each with a unique name: additional_capex_cost {name: cost} with the project year it is paid in (additional_capex_years {name: year}, from 1). Charged in the cash flow in that year but never depreciated; years outside the project lifetime are ignored.",
     doc: "user_guide/plant.html#configuration-reference",
   },
   "plant.dependencies": {

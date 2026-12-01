@@ -86,7 +86,8 @@ Data flow
    snapshots (``extra_plants``).
 5. **Monte Carlo** results are histogrammed on the backend (about 80 bins
    plus summary statistics, about 10 KB instead of about 40 MB); the raw
-   samples of the last run stay in memory for the figure downloads.
+   samples of the last run stay in memory for the figure downloads
+   (project-wide: they are kept when the open plant changes).
 
 Key design decisions
 ^^^^^^^^^^^^^^^^^^^^
@@ -100,16 +101,27 @@ Key design decisions
    hold the *open* plant, so the plant-level routers don't know about the
    project. ``project_store`` parks the open plant (input specs, config,
    results) before switching and rebuilds the target. Save files are
-   format version 2 (``project``, ``plants``, ``active_plant``) and also
-   mirror the open plant at the top level, so older builds still open
-   them; version 1 files load as one-plant projects.
+   format version 2 (``project``, ``plants``, ``active_plant``, and
+   ``analysis``, the project's analyses with the plants each one ticks,
+   which opening a file re-runs)
+   and also mirror the open plant at the top level, so older builds still
+   open them; version 1 files load as one-plant projects. Plants that
+   older files kept under ``compared_plants`` (the Compare tab used to
+   import plants) become project plants when opened, if they were saved
+   with their inputs.
 3. **Validated responses.** Every endpoint declares a ``response_model``,
    so FastAPI checks each response against the Pydantic schemas.
 4. **No silent errors.** Every frontend API call reports failures in the
    error bar at the top of the page.
 5. **Examples are data.** Each preset in ``backend/app/presets/`` is a
-   complete project; adding a ``.json`` file there adds an example, no
-   code change needed.
+   complete project (project details, plants, open plant) plus the
+   analyses to run after loading; adding a ``.json`` file there adds an
+   example, no code change needed.
+6. **Analysis and Monte Carlo tabs are project-wide.** One page per tab,
+   whichever plant is open; its plant checkboxes pick the plants of each
+   run. The backend still runs the open plant from the session and the
+   others from their snapshots (``include_active`` + ``extra_plants``), and
+   the sensitivity parameter list covers every calculated plant.
 
 API
 ---
@@ -189,7 +201,8 @@ Results
    each equation; amounts can be set directly, overriding their factor
    through the library's component overrides. The cash flow card has the
    construction and start-up schedule editor (``capex_ramp``,
-   ``production_ramp``).
+   ``production_ramp``, and optionally ``fixed_opex_ramp`` /
+   ``variable_opex_ramp`` when their row is set to custom).
 
 Analysis
    Sensitivity panels (parameter, metric, ±variation, x axis as % change or
@@ -203,9 +216,8 @@ Monte Carlo
    and the input distributions.
 
 Compare
-   Every calculated plant of the project, plus plants imported from saved
-   files (kept in the project as ``compared_plants``); checkboxes choose
-   what the table and charts show.
+   Every calculated plant of the project; checkboxes choose what the table
+   and charts show.
 
 All breakdown charts have a Value / % toggle, and charts with a grid have a
 grid toggle. Names typed with ``_2`` or ``^3`` show as subscripts and
@@ -233,31 +245,40 @@ Documentation and (?) help
 Example presets
 ---------------
 
+Each preset is one case study from ``examples/``. Loading it replaces the
+open project, like **File** ▸ **Open**. Its plants match the case study
+notebook's plants and give the same results.
+
 .. list-table::
    :header-rows: 1
-   :widths: 25 40 35
+   :widths: 20 40 40
 
    * - ID
-     - Title
-     - Source
-   * - ``h2_smr``
-     - Hydrogen – Steam Methane Reforming
-     - Case study 1 (14 equipment)
-   * - ``h2_methane_pyrolysis``
-     - Hydrogen – Methane Pyrolysis
-     - Case study 1 (13 equipment, carbon co-product)
-   * - ``h2_electrolysis``
-     - Hydrogen – Water Electrolysis
-     - Case study 1 (3 equipment, direct costs)
-   * - ``lh2_smr_best``
-     - Liquid H2 – SMR Best Case
-     - Case study 2 (11 equipment)
-   * - ``geothermal_heat_pump``
-     - Geothermal Heat Pump
-     - Case study 3 (8 equipment)
-   * - ``geothermal_power_plant``
-     - Geothermal Power Plant
-     - Case study 3 (7 equipment)
+     - Plants
+     - Run after loading
+   * - ``case_study_1``
+     - Steam Reforming, Methane Pyrolysis (open), Water Electrolysis
+     - Sensitivity of NPV, payback time, LCOH and ROI for all three plants;
+       LCOH tornado of methane pyrolysis; Monte Carlo of all three
+   * - ``case_study_2``
+     - SMR best (open), SMR worst, DMR best, DMR worst
+     - LCOP tornado and Monte Carlo of all four plants
+   * - ``case_study_3``
+     - Heat pump (open), Power plant
+     - Sensitivity of payback time, ROI, IRR and NPV to the heat price
+       and of NPV to the power price, for both plants (flat lines where a
+       plant lacks the price); NPV tornado of the heat pump; Monte Carlo of
+       both plants
+
+A preset file holds ``id``, ``title``, ``description`` (shown in the
+Examples menu), ``project`` (the Project Details: ``name``, ``user``,
+``description``), ``active_plant`` (index of the plant that opens),
+``plants`` (each with ``name``, ``equipment`` and ``plant``, as in a saved
+project, and optionally ``pfd``, the process flow diagram: an image file path relative to ``backend/app/presets`` such as ``img/CS_1-Fig_1.png``, which becomes an image data URL as in a saved project) and ``analysis``, the project's analysis block in the format of :func:`openpytea.io.load_analysis_config` (its ``sensitivity``, ``tornado`` and ``monte_carlo`` entries), each listing the plants it ticks by name under ``plants`` (all plants when left out). The analyses start right after loading. Saved projects use the same ``analysis`` block: every sensitivity, tornado or Monte Carlo run is reported by its page to ``App.tsx``, which writes the last one of each kind into the file with its ticked plants (Monte Carlo with ``metric`` ``["LCOP", "NPV"]`` for ``openpytea run``), and File ▸ Open re-runs them as an example's are. Running analyses doesn't mark the project as edited. The app ignores the optional ``output`` block and the Monte Carlo
+``metric`` and ``plot_args``; they are there so a preset also runs from
+the command line (``openpytea run backend/app/presets/case_study_1.json``),
+which reads this format as a :ref:`multi-plant project file
+<multi-plant-project-files>`.
 
 The same files ship with the library in ``src/openpytea/data/examples/``
 for the :doc:`MCP server <mcp>` (``list_examples`` / ``load_example``).
@@ -266,7 +287,6 @@ When you add or change a preset, copy it there too.
 Known limitations
 -----------------
 
-- No editor for the depreciation method (the config key is kept).
 - Monte Carlo runs synchronously, so large sample counts block the API
   until they finish.
 - Form inputs are validated by the backend only (errors show in the error

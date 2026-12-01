@@ -2,9 +2,11 @@ import warnings
 from copy import deepcopy
 from tqdm.auto import tqdm
 from scipy import stats
+from scipy.optimize import root_scalar
 import numpy as np
 
-from openpytea.plant import DEFAULT_OPERATOR_HOURLY_RATE
+from openpytea.plant import (DEFAULT_OPERATOR_HOURLY_RATE,
+                             _additional_capex_items)
 from openpytea.helpers import (_make_label,
                                _legacy_label,
                                _tex_escape,
@@ -159,23 +161,19 @@ def fixed_capital_data(plants, additional_capex=False, pct=False):
             "Contingency": plant.contigency,
         }
 
-        # ponytail: isinstance/try coercion; 0.0 if extra is None else
-        #   float(np.sum(extra))
-        if additional_capex:
-            extra = getattr(plant, "additional_capex_cost", None)
-
-            if isinstance(extra, (list, tuple, np.ndarray)):
-                total_extra = float(
-                    sum(x for x in extra if isinstance(x, (int, float)))
+        # Named additional CAPEX ({name: cost}) gets a segment per item,
+        # unnamed (a list) one summed "Additional CAPEX" segment
+        items = _additional_capex_items(
+            plant.additional_capex_cost, plant.additional_capex_years
+        ) if additional_capex else None
+        if items is not None:
+            names, costs, _ = items
+            if names:
+                components.update(
+                    {_make_label(n): float(c) for n, c in zip(names, costs)}
                 )
-            else:
-                try:
-                    total_extra = float(extra) if extra is not None else 0.0
-                except (TypeError, ValueError):
-                    total_extra = 0.0
-
-            if total_extra != 0:
-                components["Additional CAPEX"] = total_extra
+            elif costs.sum() != 0:
+                components["Additional CAPEX"] = float(costs.sum())
 
         components_list.append(components)
         xlabels.append(plant.name)
@@ -995,6 +993,9 @@ def make_distribution(dist_id, loc=None, scale=None, shape=None,
         - 10 : Beta (``loc``=alpha, ``shape``=beta, ``maximum``=upper bound)
         - 11 : GEV (``loc``=mu, ``scale``=sigma, ``shape``=xi)
         - 12 : Student's t (``loc``=median, ``scale``=scale, ``shape``=nu)
+
+        13 (Reversed lognormal) has no frozen SciPy form; only
+        :func:`sample_distribution` supports it.
     loc : float, optional
         Location parameter; meaning depends on ``dist_id`` (see above).
     scale : float, optional
@@ -1063,8 +1064,67 @@ def make_distribution(dist_id, loc=None, scale=None, shape=None,
     elif dist_id == 12:  # Student's t: loc=median, scale=scale, shape=nu
         return stats.t(df=shape, loc=loc, scale=scale)
 
+    elif dist_id == 13:
+        raise ValueError(
+            "dist_id 13 (Reversed lognormal) has no frozen SciPy "
+            "distribution; draw it with sample_distribution."
+        )
+
     else:
         raise ValueError(f"Unsupported dist_id for make_distribution: {dist_id}")
+
+
+def _reversed_lognormal_quantile(u, mean, std, minimum, maximum):
+    """
+    Quantiles ``u`` of a lognormal mirrored at ``maximum`` (long tail
+    towards ``minimum``), truncated to ``[minimum, maximum]``.
+
+    ``x = maximum - y`` with ``y`` lognormal on ``(0, maximum - minimum]``.
+    ``sigma`` of ``ln y`` is set from ``std`` (the spread before
+    truncation, so the sampled spread comes out smaller), and ``mu`` is
+    solved so the truncated mean equals ``mean``. Quantiles increase
+    with ``u``.
+    """
+    if maximum is None or minimum is None or mean is None:
+        raise ValueError(
+            "Reversed lognormal (dist_id 13) needs a mean, minimum and "
+            "maximum."
+        )
+    if not minimum < mean < maximum:
+        raise ValueError(
+            "Reversed lognormal (dist_id 13) needs minimum < mean < "
+            f"maximum (got {minimum}, {mean}, {maximum})."
+        )
+    if not std or std <= 0:
+        raise ValueError(
+            f"Reversed lognormal (dist_id 13) needs std > 0 (got {std})."
+        )
+
+    y_mean, y_high = maximum - mean, maximum - minimum
+    sigma = np.sqrt(np.log(1 + (std / y_mean) ** 2))
+    log_high = np.log(y_high)
+
+    def truncated_mean_gap(mu):
+        # E[y | y <= y_high] - y_mean, closed form for a lognormal; y's
+        # lower bound is 0, so only the upper cut appears
+        b = (log_high - mu) / sigma
+        return (np.exp(mu + sigma**2 / 2) * stats.norm.cdf(b - sigma)
+                / stats.norm.cdf(b) - y_mean)
+
+    try:
+        mu = root_scalar(
+            truncated_mean_gap, method="brentq",
+            bracket=(np.log(y_mean) - 5 * sigma - 1, log_high + 3 * sigma),
+        ).root
+    except ValueError:
+        raise ValueError(
+            "Reversed lognormal (dist_id 13): no lognormal with std "
+            f"{std} has mean {mean} within [{minimum}, {maximum}]; the "
+            "mean is too close to the minimum for that spread. Lower std "
+            "or widen the window."
+        ) from None
+    y = stats.lognorm(s=sigma, scale=np.exp(mu))
+    return maximum - y.ppf((1 - np.asarray(u)) * y.cdf(y_high))
 
 
 def sample_distribution(dist_id, size, loc=None, scale=None, shape=None,
@@ -1078,6 +1138,13 @@ def sample_distribution(dist_id, size, loc=None, scale=None, shape=None,
     are given for Lognormal, Normal, or Bernoulli (``dist_id`` 2, 3, 6),
     samples are drawn and re-drawn (rejection sampling) until ``size``
     values fall within ``[minimum, maximum]``.
+
+    ``dist_id`` 13 (Reversed lognormal) is drawn here only: a lognormal
+    mirrored at ``maximum``, so its long tail points down to ``minimum``.
+    ``loc`` is the mean of the samples and ``scale`` their std before
+    truncation (the sampled std comes out smaller), both in real units.
+    ``maximum`` is the mirror point, not just a cut-off: moving it moves
+    every sample.
 
     Parameters
     ----------
@@ -1120,6 +1187,11 @@ def sample_distribution(dist_id, size, loc=None, scale=None, shape=None,
     """
     if dist_id in (0, 1):
         return np.full(size, loc if loc is not None else 0.0)
+
+    if dist_id == 13:  # Reversed lognormal: loc=mean, scale=std, [min, max]
+        rng = np.random.default_rng(random_state)
+        return _reversed_lognormal_quantile(
+            rng.uniform(size=size), loc, scale, minimum, maximum)
 
     dist = make_distribution(dist_id, loc=loc, scale=scale, shape=shape,
                               minimum=minimum, maximum=maximum)
@@ -1188,8 +1260,10 @@ def _has_uncertainty(cfg):
     return _resolve_scale(cfg) > 0 or "dist_id" in cfg
 
 
-def _resolve_dist_params(cfg, default_loc=0.0, default_scale=0.0,
-                          default_min=0, default_max=99999, default_id=3):
+def _resolve_dist_params(cfg, default_loc: float = 0.0,
+                          default_scale: float = 0.0,
+                          default_min: float = 0, default_max: float = 99999,
+                          default_id: int = 3):
     """
     Extract ``(dist_id, loc, scale, shape, minimum, maximum)`` from a config dict.
 
@@ -1238,6 +1312,13 @@ def _resolve_dist_params(cfg, default_loc=0.0, default_scale=0.0,
         where the rest of the distribution config isn't needed yet.
     """
     dist_id = cfg.get("dist_id", default_id)
+    if dist_id == 13 and "max" not in cfg and "maximum" not in cfg:
+        # The cap is where the distribution is mirrored; a default one
+        # (99999, or baseline + 2*std) would silently move every sample
+        raise ValueError(
+            "Reversed lognormal (dist_id 13) needs an explicit 'max': it "
+            "is the cap the distribution is mirrored at."
+        )
     loc = cfg.get(
         "loc", cfg.get("mean", cfg.get("price", cfg.get("rate", default_loc)))
     )
@@ -1590,7 +1671,7 @@ def monte_carlo(plant,
                  num_samples: int = 100_000,
                  batch_size: int = 10_000,
                  additional_capex: bool = False,
-                 random_seed: int = None):
+                 random_seed: int | None = None):
     """
     Run a Monte Carlo uncertainty simulation over a plant's financial metrics.
 
@@ -1740,9 +1821,11 @@ def monte_carlo(plant,
     def cfg(name):
         return op_cfg if name == "operator_hourly_rate" else pu.get(name, {})
 
-    factor_window = dict(
-        default_loc=1, default_scale=0.3, default_min=0.25, default_max=1.75,
-    )
+    def factor_dist(name):
+        return _resolve_dist_params(
+            cfg(name), default_loc=1, default_scale=0.3,
+            default_min=0.25, default_max=1.75,
+        )
     # (name, dist params, sampled only when it configures uncertainty)
     project_inputs = [
         ("plant_utilization", _window_dist_params(
@@ -1750,10 +1833,8 @@ def monte_carlo(plant,
             floor=0.0, cap=1.0), True),
         ("tax_rate", _window_dist_params(
             cfg("tax_rate"), plant.tax_rate, 0, floor=0.0, cap=1.0), True),
-        ("fixed_capital_factor", _resolve_dist_params(
-            cfg("fixed_capital_factor"), **factor_window), False),
-        ("fixed_opex_factor", _resolve_dist_params(
-            cfg("fixed_opex_factor"), **factor_window), False),
+        ("fixed_capital_factor", factor_dist("fixed_capital_factor"), False),
+        ("fixed_opex_factor", factor_dist("fixed_opex_factor"), False),
         ("operator_hourly_rate", _resolve_item_dist_params(
             op_cfg, "rate", DEFAULT_OPERATOR_HOURLY_RATE, 10), False),
         ("project_lifetime", _window_dist_params(

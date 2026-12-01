@@ -11,9 +11,24 @@ class OkResponse(BaseModel):
     ok: bool = True
 
 
+class ExampleAutoRun(BaseModel):
+    """The project's analyses, which the GUI runs right after a project or
+    example loads (the file's "analysis" block): an analysis input block
+    (load_analysis_config format, without "plants") and the plants (ids)
+    each analysis ticks."""
+    analysis: dict
+    sensitivity_plants: list[str] = []
+    tornado_plants: list[str] = []
+    monte_carlo_plants: list[str] = []
+
+
 class LoadResponse(BaseModel):
     ok: bool = True
     equipment_count: int
+    active_plant_id: str | None = None
+    autorun: ExampleAutoRun | None = None
+    # e.g. which compared plants of an older file became project plants
+    notes: list[str] = []
 
 
 class ExportedFile(BaseModel):
@@ -25,10 +40,8 @@ class ExportJsonResponse(BaseModel):
     files: list[ExportedFile]
 
 
-class LoadExampleResponse(BaseModel):
-    ok: bool = True
+class LoadExampleResponse(LoadResponse):
     title: str | None = None
-    equipment_count: int
 
 
 # ── Equipment ──────────────────────────────────────────────────────
@@ -107,6 +120,8 @@ class EquipmentOut(BaseModel):
     quoted_cost_year: int | None = None
     # One dict per component: {"spec": <input spec>, "purchased_cost": .., "direct_cost": ..}
     components: list[dict] | None = None
+    # direct_cost_breakdown() per leaf: {"label", "category", "direct_cost"}
+    leaf_direct_costs: list[dict] | None = None
     # Installation-factor overrides of the input ({"erection_factor": 1.2})
     factors: dict[str, float] = Field(default_factory=dict)
 
@@ -177,8 +192,9 @@ class PlantConfigIn(BaseModel):
     project_uncertainties: dict[str, dict] | None = None
     fc: float | None = None
     fp: float | None = None
-    additional_capex_years: list[int] | None = None
-    additional_capex_cost: list[float] | None = None
+    # {name: value} (named) or matching lists (unnamed, the older form)
+    additional_capex_years: dict[str, int] | list[int] | None = None
+    additional_capex_cost: dict[str, float] | list[float] | None = None
 
 
 class PlantImportIn(BaseModel):
@@ -202,6 +218,13 @@ class CapitalCosts(BaseModel):
     contingency: float
     fixed_capital: float
     working_capital: float | None = None
+
+
+class AdditionalCapexItem(BaseModel):
+    name: str
+    cost: float
+    # None for the summed unnamed "Additional CAPEX" (several years)
+    year: int | None = None
 
 
 class VariableOpex(BaseModel):
@@ -259,6 +282,8 @@ class CalculationResults(BaseModel):
     revenue: Revenue
     cash_flow: CashFlow
     metrics: Metrics
+    # One-off capital costs (additional_capex_*), each with its own bar
+    additional_capex: list[AdditionalCapexItem] = []
 
 
 # ── Analysis inputs ───────────────────────────────────────────────
@@ -277,6 +302,13 @@ class ComparePlotIn(BaseModel):
     include_active: bool = False
     # Each bar as percentages of its total
     pct: bool = False
+
+
+class CashFlowIn(BaseModel):
+    """Plants of the cumulative cash flow diagram (Results tab)."""
+    extra_plants: list[PlantInput] = Field(default_factory=list, max_length=8)
+    # False shows the extra plants only (the open plant left out)
+    include_active: bool = True
 
 
 class SensitivityIn(BaseModel):
@@ -319,10 +351,23 @@ class MonteCarloIn(BaseModel):
 class MCPlotIn(BaseModel):
     """Which metric of the cached Monte Carlo run to render as a figure."""
     metric: str = "LCOP"
-    # Overlay the fitted normal distribution (the library's show_fit)
-    show_fit: bool = True
+    # Histogram (plot_monte_carlo) or cumulative distribution
+    # (plot_monte_carlo_cumulative)
+    kind: Literal["histogram", "cumulative"] = "histogram"
+    # Overlay the fitted normal distribution (the library's show_fit;
+    # histogram only)
+    show_fit: bool = False
+    # Percentiles to mark, each in [0, 100]; None or empty marks none
+    percentiles: list[float] | None = Field(default=None, max_length=20)
     # Positions in the run of the plants to draw (None: every plant)
     plants: list[int] | None = None
+
+    @field_validator("percentiles")
+    @classmethod
+    def _percentiles_in_range(cls, v):
+        if v is not None and any(not 0 <= p <= 100 for p in v):
+            raise ValueError("percentiles must each be between 0 and 100")
+        return v
 
 
 # ── Analysis results ──────────────────────────────────────────────
@@ -367,7 +412,9 @@ class SensitivityCurve(BaseModel):
     # The parameter's value at each point; None if the plant lacks it
     x_value: list[float] | None = None
     y: list[float | None]
-    baseline: float
+    # None when the metric is undefined at the base case, e.g. the payback
+    # time of a plant that never breaks even
+    baseline: float | None
 
 
 class SensitivityResult(BaseModel):
@@ -412,6 +459,9 @@ class MCMetricStats(BaseModel):
     p75: float
     p95: float
     histogram: Histogram
+    # np.percentile at 0, 0.1, ..., 100 (1001 values): the cumulative curve
+    # on screen, and any percentile the user types
+    quantiles: list[float]
 
 
 class MCInputStats(BaseModel):
@@ -452,6 +502,13 @@ class ProjectPlantRow(BaseModel):
     currency: str = ""
     equipment_count: int
     metrics: Metrics | None = None
+    # Process flow diagram as an image data URL
+    pfd: str | None = None
+
+
+class PlantPfdIn(BaseModel):
+    """A plant's process flow diagram (image data URL), or None to remove it."""
+    image: str | None = Field(default=None, max_length=30_000_000)
 
 
 class ProjectOverview(BaseModel):

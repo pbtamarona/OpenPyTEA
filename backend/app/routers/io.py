@@ -1,6 +1,8 @@
 """Save/load project + example presets endpoints."""
 
+import base64
 import json
+import mimetypes
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,8 +100,8 @@ def export_json(only: Literal["equipment", "plant", "analysis"] | None = None):
             results["tornado"] = tornado_data(plant, **state.tornado_args)
         except (ValueError, KeyError):
             pass  # e.g. a varied item was since removed from the config
-    if state.mc_raw and state.mc_snapshot is not None and state.mc_snapshot == state.calc_snapshot:
-        results["monte_carlo"] = state.mc_raw[0]
+    if state.mc_active_raw and state.mc_snapshot is not None and state.mc_snapshot == state.calc_snapshot:
+        results["monte_carlo"] = state.mc_active_raw
 
     sensitivity = {}
     params = [p for p, _ in state.sensitivity_args]
@@ -134,9 +136,81 @@ MAX_UPLOAD_SIZE = 5 * 1024 * 1024  # 5 MB
 MAX_PLANTS = 50
 
 
-def _restore_project_state(data: dict) -> int:
-    """Apply a project payload to the in-memory state. Returns the active
-    plant's equipment count.
+# Analysis sections of a project file that list their plants
+ANALYSIS_PLANT_SECTIONS = ("sensitivity", "tornado", "monte_carlo")
+
+
+def _adopt_compared_plants(data: dict) -> list[str]:
+    """Turn an older file's `compared_plants` (plants imported on the
+    Compare tab, which no longer exists) into plants of the project.
+
+    Only compared plants saved with their inputs can be rebuilt; the
+    project's own plants, which older files listed there too, are skipped.
+    Returns notes for the user.
+    """
+    compared = data.get("compared_plants")
+    if not isinstance(compared, list) or not compared:
+        return []
+    plants = data.get("plants")
+    if not isinstance(plants, list) or not plants:
+        plants = [{"equipment": data.get("equipment") or [], "plant": data.get("plant") or {}}]
+    own = {p.get("name") or (p.get("plant") or {}).get("plant_name") for p in plants}
+    adopted, skipped = [], []
+    for c in compared:
+        name = c.get("name") if isinstance(c, dict) else None
+        if name in own:
+            continue
+        source = (c.get("source") or {}) if isinstance(c, dict) else {}
+        if source.get("equipment") and source.get("plant"):
+            plants.append({"name": name or source.get("name"),
+                           "equipment": source["equipment"], "plant": source["plant"]})
+            adopted.append(name or "a plant")
+        else:
+            skipped.append(name or "a plant")
+    data["plants"] = plants
+    notes = []
+    if adopted:
+        notes.append(f"Compared plants added to the project as plants: {', '.join(adopted)}.")
+    if skipped:
+        notes.append(f"Compared plants saved without their inputs were left out: {', '.join(skipped)}.")
+    return notes
+
+
+def _autorun(data: dict, notes: list[str]) -> dict | None:
+    """The file's project-wide "analysis" block, with each section's
+    "plants" (plant names; all plants when left out) as the loaded plants'
+    ids, for the GUI to run right after loading."""
+    block = data.get("analysis")
+    if not isinstance(block, dict) or not block:
+        return None
+    ids_of: dict[str, str] = {}
+    for s in state.plants:
+        for name in (s["name"], s["plant"].get("plant_name")):
+            if name:
+                ids_of.setdefault(name, s["id"])
+    analysis, run = {}, {}
+    for key, cfg in block.items():
+        if key in ANALYSIS_PLANT_SECTIONS and isinstance(cfg, dict):
+            listed = cfg.get("plants")
+            if not isinstance(listed, list):
+                ids = [s["id"] for s in state.plants]
+            else:
+                ids = [ids_of[n] for n in listed if n in ids_of]
+                missing = [str(n) for n in listed if n not in ids_of]
+                if missing:
+                    label = {"sensitivity": "Sensitivity", "tornado": "Tornado",
+                             "monte_carlo": "Monte Carlo"}[key]
+                    notes.append(f"The {label} analysis lists plants this project "
+                                 f"doesn't have: {', '.join(missing)}.")
+            run[f"{key}_plants"] = ids
+            cfg = {k: v for k, v in cfg.items() if k != "plants"}
+        analysis[key] = cfg
+    return {"analysis": analysis, **run}
+
+
+def _restore_project_state(data: dict) -> dict:
+    """Apply a project payload to the in-memory state; returns the load
+    response (equipment count, open plant, the file's analyses to re-run).
 
     Accepts the multi-plant envelope (v2) as well as v1 / legacy flat
     files, which have a single plant's `equipment` and `plant` at the top
@@ -144,9 +218,12 @@ def _restore_project_state(data: dict) -> int:
     """
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="Not an OpenPyTEA project file")
+    notes = _adopt_compared_plants(data)
     if len(data.get("plants") or []) > MAX_PLANTS:
         raise HTTPException(status_code=400, detail=f"Too many plants (max {MAX_PLANTS})")
-    return project_store.restore(data)
+    n = project_store.restore(data)
+    return {"ok": True, "equipment_count": n, "active_plant_id": state.active_plant_id,
+            "autorun": _autorun(data, notes), "notes": notes}
 
 
 @router.post("/load", response_model=LoadResponse)
@@ -162,8 +239,7 @@ async def load_project(file: UploadFile = File(...)):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON file")
 
-    n = _restore_project_state(data)
-    return {"ok": True, "equipment_count": n}
+    return _restore_project_state(data)
 
 
 @router.post("/load_json", response_model=LoadResponse)
@@ -173,8 +249,7 @@ async def load_project_json(data: dict):
     Avoids the Blob → File → FormData → multipart round-trip that's
     fragile inside WebKit-based webviews.
     """
-    n = _restore_project_state(data)
-    return {"ok": True, "equipment_count": n}
+    return _restore_project_state(data)
 
 
 @router.get("/examples", response_model=list[ExamplePreset])
@@ -183,7 +258,7 @@ def list_examples():
     examples = []
     for f in sorted(PRESETS_DIR.glob("*.json")):
         try:
-            data = json.loads(f.read_text())
+            data = json.loads(f.read_text(encoding="utf-8"))
             examples.append({
                 "id": data.get("id", f.stem),
                 "title": data.get("title", f.stem),
@@ -203,18 +278,21 @@ def load_example(example_id: str):
     if not preset_file.exists():
         raise HTTPException(status_code=404, detail="Example not found")
 
-    data = json.loads(preset_file.read_text())
-    equipment = data.get("equipment", [])
-    config = data.get("plant", {})
-    build_equipment_list(equipment)  # validate before touching the project
+    data = json.loads(preset_file.read_text(encoding="utf-8"))
+    for entry in data.get("plants", []):
+        build_equipment_list(entry.get("equipment", []))  # validate before touching the project
+        # a preset's PFD is an image file next to it ("img/CS_1-Fig_1.png");
+        # the project keeps images as data URLs
+        pfd = entry.get("pfd")
+        if isinstance(pfd, str) and not project_store.is_image_data_url(pfd):
+            image = (PRESETS_DIR / pfd).resolve()
+            mime = mimetypes.guess_type(image.name)[0] or ""
+            entry["pfd"] = (
+                f"data:{mime};base64,{base64.b64encode(image.read_bytes()).decode()}"
+                if image.is_relative_to(PRESETS_DIR.resolve()) and image.is_file()
+                and mime.startswith("image/") else None
+            )
 
-    # An example becomes a new plant of the current project, so building a
-    # multi-plant comparison from examples never discards work — except
-    # that it takes over an untouched blank plant (e.g. a fresh project's)
-    project_store.ensure_project()
-    if project_store.active_is_blank():
-        project_store.replace_active(equipment, config)
-    else:
-        project_store.add_plant(config.get("plant_name"), equipment, config)
-
-    return {"ok": True, "title": data.get("title"), "equipment_count": len(state.equipment_list)}
+    # An example is a whole project (like File ▸ Open): it replaces the
+    # current one, and its analyses are run right after loading
+    return {**_restore_project_state(data), "title": data.get("title")}

@@ -20,27 +20,7 @@ https://openpytea.readthedocs.io
 https://github.com/pbtamarona/OpenPyTEA/tree/main/examples
 
 **To use OpenPyTEA without writing code, download the desktop app for Windows or macOS** (installing is explained in the Graphical User Interface section below):
-https://github.com/pbtamarona/OpenPyTEA/releases/tag/v3.2.2
-
----
-## 🎓 Workshop
-
-We are hosting a one-day workshop on open-science techno-economic assessment using **OpenPyTEA**!
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/pbtamarona/OpenPyTEA/main/workshop-flyer.jpg" alt="OpenPyTEA" width="800"/>
-</p>
-
-**Open-Science Techno-Economic Assessment with OpenPyTEA: From Process Design to Economic Insights**
-
-The workshop covers the full workflow from process design and simulation to economic evaluation, combining lectures, a hands-on session with OpenPyTEA, and an industry talk by Shell. It closes with a community discussion on establishing shared TEA standards, bringing together students, researchers, engineers, and policymakers across chemical, energy, and sustainability sciences.
-
-- 📅 **Date:** November 6, 2026 | 09:30 – 18:00
-- 📍 **Location:** Process & Energy, TU Delft, Delft, The Netherlands
-- 📝 **Registration:** [aanmelder.nl/openpytea2026](https://aanmelder.nl/openpytea2026)
-- ⏰ **Deadline:** $${\color{red}\textbf{Registration closes on October 15, 2026}}$$
-
-Lunch, snacks, coffee, and drinks will be provided!
+https://github.com/pbtamarona/OpenPyTEA/releases/tag/v3.2.3
 
 ---
 ## ✨ Key Features
@@ -138,12 +118,12 @@ Software architecture and data flow of **OpenPyTEA**, illustrating the progressi
 
 An optional desktop app provides the full TEA workflow — equipment costing, plant configuration, results, sensitivity/tornado analysis, Monte Carlo, and multi-plant comparison — without writing Python code. No Python or Node.js required.
 
-**Download** the installer for your platform from the **[OpenPyTEA 3.2.2 release](https://github.com/pbtamarona/OpenPyTEA/releases/tag/v3.2.2)**:
+**Download** the installer for your platform from the **[OpenPyTEA 3.2.3 release](https://github.com/pbtamarona/OpenPyTEA/releases/tag/v3.2.3)**:
 
 | Platform | File |
 |---|---|
-| **Windows** (x64) | `OpenPyTEA_3.2.2_x64-setup.exe` (or the `.msi`) |
-| **macOS** (Apple Silicon) | `OpenPyTEA_3.2.2_aarch64.dmg` |
+| **Windows** (x64) | `OpenPyTEA_3.2.3_x64-setup.exe` (or the `.msi`) |
+| **macOS** (Apple Silicon) | `OpenPyTEA_3.2.3_aarch64.dmg` |
 
 **Install:**
 - **Windows:** run the `.exe` and follow the setup wizard. If SmartScreen shows *"Windows protected your PC"* (the app isn't code-signed), click **More info** → **Run anyway**.
@@ -178,7 +158,7 @@ compressor = Equipment(
     name='COMP',
     param=5000,  # kW
     process_type='Fluids',
-    category='Compressors, fans, & Blowers',
+    category='Compressors, fans, & blowers',
     type='Compressor, centrifugal',
     material='Carbon steel'
 )
@@ -207,9 +187,10 @@ psa.breakdown()                             # one row per sub-component
 Multiple equipment objects can be grouped into a `Plant` instance for full TEA
 
 ```python
-from openpytea.plant import Plant
+from openpytea.plant import Plant, PlantConfig
 
-ammonia_plant = Plant({
+# The PlantConfig annotation is optional; it lets your editor complete keys and flag typos
+config: PlantConfig = {
     'plant_name': 'Ammonia Production Plant',
     'country': 'Netherlands',
     'process_type': 'Fluids',
@@ -232,8 +213,9 @@ ammonia_plant = Plant({
             'price': 2  # US$/kg
         },
     },
-})
+}
 
+ammonia_plant = Plant(config)
 ammonia_plant.calculate_cash_flow(print_results=True)
 ammonia_plant.calculate_levelized_cost()
 ```
@@ -312,12 +294,13 @@ Pass `include_process_params=True` to rank consumption and production quantities
 Monte Carlo Simulation
 ```python
 from openpytea.analysis import monte_carlo
-from openpytea.plotting import plot_monte_carlo
+from openpytea.plotting import plot_monte_carlo, plot_monte_carlo_cumulative
 
 results = monte_carlo(ammonia_plant, num_samples=1_000_000)
-fig, ax = plot_monte_carlo(results)
+fig, ax = plot_monte_carlo(results)             # histogram
+fig, ax = plot_monte_carlo_cumulative(results)  # cumulative distribution
 ```
-Outputs include probability distributions and confidence intervals for LCOP, NPV, ROI, and payback time—supporting uncertainty-informed decision-making. With `plot_multiple_monte_carlo`, **OpenPyTEA** can also visualize Monte Carlo results for multiple plants to enable uncertainty comparisons. `plot_monte_carlo_inputs` shows the sampled inputs themselves, split into **process** and **economic** figures, to confirm each distribution came out as intended.
+Outputs include probability distributions for LCOP, NPV, ROI, and payback time—supporting uncertainty-informed decision-making. Both plots mark the P10, P50 and P90 and list their values; the cumulative plot also reads probabilities such as "P(LCOP ≤ x)" straight off the curve. Given a list of plants, either function compares Monte Carlo results for multiple plants on one plot. `plot_monte_carlo_inputs` shows the sampled inputs themselves, split into **process** and **economic** figures, to confirm each distribution came out as intended.
 
 Uncertainty is configured per item: `price_uncertainty` on any `variable_opex_inputs` or `plant_products` entry, `consumption_uncertainty`/`production_uncertainty` for the quantities, and `project_uncertainties` for the project-level scalars.
 

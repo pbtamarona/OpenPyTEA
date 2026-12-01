@@ -19,6 +19,8 @@ export interface EquipmentItem {
   quoted_purchased_cost: number | null;
   quoted_cost_year: number | null;
   components: { spec: EquipmentInput; purchased_cost: number; direct_cost: number }[] | null;
+  /** direct_cost_breakdown() per leaf component ("PSA / Vessel"), sums to direct_cost */
+  leaf_direct_costs: { label: string; category: string; direct_cost: number }[] | null;
   /** Installation-factor overrides of the input ({ erection_factor: 1.2 }) */
   factors: Record<string, number>;
 }
@@ -128,13 +130,18 @@ export interface PlantConfig {
   project_uncertainties?: Record<string, Record<string, unknown>> | null;
   fc: number | null;
   fp: number | null;
-  additional_capex_years: number[] | null;
-  additional_capex_cost: number[] | null;
+  /** {name: value} (named) or matching lists (unnamed, the older form) */
+  additional_capex_years: Record<string, number> | number[] | null;
+  additional_capex_cost: Record<string, number> | number[] | null;
   /** Fraction of fixed capital spent per construction year (sums to 1);
       absent = the library default */
   capex_ramp?: number[] | null;
   /** Capacity fraction per project year (0–1); absent = the library default */
   production_ramp?: number[] | null;
+  /** Fraction of annual fixed / variable OPEX per project year (≥ 0);
+      absent = the library default (from start-up / follows production) */
+  fixed_opex_ramp?: number[] | null;
+  variable_opex_ramp?: number[] | null;
   /** Overrides of the OSBL / D&E / contingency factors ("osbl", "de", "contingency") */
   fixed_capital_factors?: Record<string, number | null> | null;
   /** Component costs set directly ("osbl", "dne", "contingency") */
@@ -147,6 +154,8 @@ export interface PlantConfig {
 
 export interface CalculationResults {
   capital_costs: Record<string, number | null>;
+  /** One-off capital costs by name (absent in older saved results) */
+  additional_capex?: { name: string; cost: number; year: number | null }[];
   variable_opex: { breakdown: Record<string, number>; total: number };
   fixed_opex: Record<string, number>;
   revenue: { breakdown: Record<string, number>; total: number };
@@ -215,6 +224,8 @@ export interface MCMetricStats {
   p75: number;
   p95: number;
   histogram: MCHistogram;
+  /** np.percentile at 0, 0.1, ..., 100 (1001 values) */
+  quantiles: number[];
 }
 
 export interface PlantInput {
@@ -257,6 +268,8 @@ export interface ProjectPlantRow {
   currency: string;
   equipment_count: number;
   metrics: CalculationResults["metrics"] | null;
+  /** Process flow diagram as an image data URL */
+  pfd: string | null;
 }
 
 export interface ProjectOverview {
