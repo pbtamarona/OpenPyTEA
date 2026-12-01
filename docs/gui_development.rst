@@ -280,6 +280,10 @@ the command line (``openpytea run backend/app/presets/case_study_1.json``),
 which reads this format as a :ref:`multi-plant project file
 <multi-plant-project-files>`.
 
+The same files ship with the library in ``src/openpytea/data/examples/``
+for the :doc:`MCP server <mcp>` (``list_examples`` / ``load_example``).
+When you add or change a preset, copy it there too.
+
 Known limitations
 -----------------
 
