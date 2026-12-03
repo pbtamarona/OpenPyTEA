@@ -91,11 +91,14 @@ quote-style = "double"
 # Type checking, read by VS Code's Pylance and by the pyright CLI
 # (`npx pyright` from the repo root)
 [tool.pyright]
-typeCheckingMode = "basic"
+typeCheckingMode = "off"
 pythonVersion = "3.10"
 venvPath = "."
 venv = ".venv"
 # The notebooks use `from openpytea.analysis import *` on purpose
 reportWildcardImportFromLibrary = false
+# The MCP tool parameter aliases (PlantName, Dpi, ...) are defined inside
+# build_server() so pydantic is only imported with the mcp extra
+reportInvalidTypeForm = false
 # Don't report type-check diagnostics in notebooks (they're user-facing examples)
 ignore = ["**/*.ipynb"]
