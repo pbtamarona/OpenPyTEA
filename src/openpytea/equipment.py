@@ -276,14 +276,14 @@ EquipmentType = Literal[
     "Jacketed, including mixer",
     "Jaw crusher",
     "Jaw, excluding motor",
-    "Jaw, including motor",
     "Jet mill",
     "Kettle reboiler",
     "Kettle, jacketed, glass-lined",
     "Kneader blender",
     "Kneader, sigma double arm",
     "Kneader, tilting double arm",
-    "Large centrifugal, including motor",
+    "Large centrifugal, excluding motor",
+    "Large jaw, excluding motor",
     "Large motors, ac induction, wound rotor, TEFC",
     "Leaf",
     "Liquid distributor",
@@ -410,7 +410,7 @@ EquipmentType = Literal[
     "Tableting press",
     "Teflon tube",
     "Tellerettes, polyethylene, 1 in.",
-    "Thermal screw, including motor",
+    "Thermal screw, excluding motor",
     "Thermosiphon reboiler",
     "Thickener, concrete",
     "Thickener, steel",
@@ -443,7 +443,7 @@ EquipmentType = Literal[
     "Venturi scrubber",
     "Vertical",
     "Vertical 304SS",
-    "Vertical agitated, excluding motor",
+    "Vertical agitated, including motor",
     "Vertical auto-batch",
     "Vertical CS",
     "Vertical cylinder",
@@ -528,6 +528,11 @@ def _current_category(category):
 # Renamed types: old name (lowercase) -> current
 _TYPE_ALIASES = {
     "cfb chp": "Circulating fluidized bed (CFB), combined heat & power (CHP)",
+    # Perry Table 9-50 rows whose motor included/excluded was flipped (#16)
+    "jaw, including motor": "Large jaw, excluding motor",
+    "thermal screw, including motor": "Thermal screw, excluding motor",
+    "large centrifugal, including motor": "Large centrifugal, excluding motor",
+    "vertical agitated, excluding motor": "Vertical agitated, including motor",
 }
 
 
@@ -610,6 +615,14 @@ _RENAMED_KEYS = {
         "centrifugal_2-stage_3600_hsc_seider_2013",
     "centrifugal_2+-stage_3600_vsc_seider_2013":
         "centrifugal_2+-stage_3600_hsc_seider_2013",
+    # Perry Table 9-50 rows whose motor included/excluded was flipped (#16)
+    "jaw_including_motor_perry_1996": "large_jaw_excluding_motor_perry_1996",
+    "thermal_screw_including_motor_perry_1996":
+        "thermal_screw_excluding_motor_perry_1996",
+    "large_centrifugal_including_motor_perry_1996":
+        "large_centrifugal_excluding_motor_perry_1996",
+    "vertical_agitated_excluding_motor_perry_1996":
+        "vertical_agitated_including_motor_perry_1996",
 }
 
 
