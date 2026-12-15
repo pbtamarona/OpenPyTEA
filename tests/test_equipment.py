@@ -182,6 +182,19 @@ def test_literal_hints_match_the_data():
     assert set(get_args(Material)) == expected
 
 
+@pytest.mark.parametrize("key, category, param, material", [
+    ("autoclave_stainless_steel_seider_2013", "Reactors", 100, "Stainless steel"),
+    ("open_tank_fiberglass_seider_2013", "Tanks", 1000, "Glass-reinforced plastic"),
+    ("plate_fin_3streams_hx_esdu_1997", "Heat exchangers", 1, "Aluminum"),
+])
+def test_row_priced_in_named_material_gets_no_material_factor(
+        key, category, param, material):
+    # The row is already priced in this material: naming it must not add fm
+    eq = Equipment(name="X", param=param, process_type="Fluids",
+                   category=category, cost_func=key, material=material)
+    assert eq.material_factor == 1.0
+
+
 def test_old_cost_func_key_spelling_still_resolves():
     kw = dict(name="P", param=1000, process_type="Fluids", category="Pumps")
     new = Equipment(cost_func="centrifugal_1-stage_3600_vsc_seider_2013", **kw)
