@@ -3,7 +3,7 @@ venv/
 .venv/
 .python-version
 for_publication/
-books/
+refs/
 *.egg-info/
 frontend/dist/
 CLAUDE.md

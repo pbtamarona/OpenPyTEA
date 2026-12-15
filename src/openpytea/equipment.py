@@ -626,6 +626,8 @@ _RENAMED_KEYS = {
     # Manzolini et al. (2013) rows: costs are in 2008 EUR, not 2011
     "mea_ccs_technology_2011": "mea_ccs_manzolini_2008",
     "co2_compressor_manzolini_2011": "co2_compressor_manzolini_2008",
+    # Nexant (2006) Task 1 heat exchanger: prices are on a 2002 cost index
+    "hx_nexant_2006": "hx_nexant_2002",
 }
 
 

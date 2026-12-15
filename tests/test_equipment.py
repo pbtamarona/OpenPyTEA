@@ -215,6 +215,15 @@ def test_old_key_year_maps_to_cost_year():
         Equipment(name="C", param=13, process_type="Fluids",
                   category="Compressors, fans, & blowers",
                   cost_func="co2_compressor_manzolini_2011")
+    with pytest.warns(DeprecationWarning, match="hx_nexant_2002"):
+        Equipment(name="H", param=659.9, process_type="Fluids",
+                  category="Heat exchangers",
+                  cost_func="hx_nexant_2006")
+
+
+def test_cost_basis_values():
+    assert set(CostCorrelationDB().df["cost_basis"]) == {
+        "purchased", "installed", "bare_module"}
 
 
 def test_h2_compressor_size_is_in_hp():
