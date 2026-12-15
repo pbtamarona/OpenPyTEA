@@ -623,6 +623,9 @@ _RENAMED_KEYS = {
         "large_centrifugal_excluding_motor_perry_1996",
     "vertical_agitated_excluding_motor_perry_1996":
         "vertical_agitated_including_motor_perry_1996",
+    # Manzolini et al. (2013) rows: costs are in 2008 EUR, not 2011
+    "mea_ccs_technology_2011": "mea_ccs_manzolini_2008",
+    "co2_compressor_manzolini_2011": "co2_compressor_manzolini_2008",
 }
 
 

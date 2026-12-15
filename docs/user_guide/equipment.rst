@@ -282,7 +282,7 @@ from different studies), use ``cost_func`` to pin the exact database key:
        category="Compressors, fans, & blowers",
        type="Compressor, centrifugal",
        material="Carbon steel",
-       cost_func="co2_compressor_manzolini_2011",
+       cost_func="co2_compressor_manzolini_2008",
    )
    print(comp)
 

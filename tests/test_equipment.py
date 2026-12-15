@@ -1,5 +1,6 @@
 import pytest
 from openpytea import CompositeEquipment, Equipment, equipment_options
+from openpytea.equipment import CostCorrelationDB
 
 
 def test_equipment_fixture_objects(test_equipment):
@@ -210,6 +211,19 @@ def test_old_key_year_maps_to_cost_year():
         Equipment(name="F", param=5000, process_type="Fluids",
                   category="Compressors, fans, & blowers",
                   cost_func="propeller_fan_seider_2023")
+    with pytest.warns(DeprecationWarning, match="co2_compressor_manzolini_2008"):
+        Equipment(name="C", param=13, process_type="Fluids",
+                  category="Compressors, fans, & blowers",
+                  cost_func="co2_compressor_manzolini_2011")
+
+
+def test_h2_compressor_size_is_in_hp():
+    # Pandolfo (2014) Table 8.3: 0.0012 MEUR per hp^0.82 (1987), i.e.
+    # about USD 1,633 at 1 hp; a 10 MW (13,410 hp) unit costs ~USD 4M
+    cost, _, year = CostCorrelationDB().evaluate(
+        "h2_compressor_pandolfo_1987", 13410)
+    assert year == 1987
+    assert cost == pytest.approx(3.957e6, rel=1e-3)
 
 
 @pytest.mark.parametrize(

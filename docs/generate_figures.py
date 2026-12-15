@@ -72,7 +72,7 @@ hx = Equipment(
 comp1 = Equipment(
     name="Comp-1", process_type="Fluids", material="Carbon steel", param=1,
     category="Compressors, fans, & blowers", type="Compressor, centrifugal",
-    cost_func="co2_compressor_manzolini_2011",
+    cost_func="co2_compressor_manzolini_2008",
 )
 comp2 = Equipment(
     name="Air Compressor", param=50_000, process_type="Fluids",
