@@ -78,7 +78,6 @@ EquipmentType = Literal[
     "Agitator, turbine, open tank",
     "Agitator, turbine, top entry, closed",
     "Agitator, turbine, top entry, open",
-    "Air blower",
     "Air cooler",
     "Air-cooled fin-fan",
     "API-fixed roof",
