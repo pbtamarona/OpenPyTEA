@@ -114,9 +114,9 @@ def test_analyses():
     swings = [b["swing"] for b in tornado["bars"]]
     assert swings == sorted(swings, reverse=True)
 
-    mc = m.run_monte_carlo(name, num_samples=500, random_seed=1)
+    mc = m.run_monte_carlo(name, num_samples=200, random_seed=1)
     assert mc["metrics"]["LCOP"]["p5"] < mc["metrics"]["LCOP"]["p95"]
-    again = m.run_monte_carlo(name, num_samples=500, random_seed=1)
+    again = m.run_monte_carlo(name, num_samples=200, random_seed=1)
     assert again["metrics"] == mc["metrics"]
 
 
@@ -182,21 +182,22 @@ def test_plots(tmp_path):
 
 def test_monte_carlo_plots_reuse_last_run(tmp_path):
     name = m.load_example("h2_smr")["plant_name"]
-    run = m.run_monte_carlo(name, num_samples=500, random_seed=2)
+    run = m.run_monte_carlo(name, num_samples=200, random_seed=2)
 
     out = m.plot_monte_carlo([name], dpi=60)
-    assert out["num_samples"][name] == 500
+    assert out["num_samples"][name] == 200
     assert out["stats"][name] == run["metrics"]["LCOP"]
 
-    out = m.plot_monte_carlo([name], "NPV", num_samples=300, dpi=60)
-    assert out["num_samples"][name] == 300
+    out = m.plot_monte_carlo([name], "NPV", num_samples=100, dpi=60)
+    assert out["num_samples"][name] == 100
 
+    # pdf: raster saves are always 600 dpi, too slow for a test
     out = m.plot_monte_carlo_inputs(
-        name, save_to=str(tmp_path / "inputs.png"), dpi=60
+        name, save_to=str(tmp_path / "inputs.pdf"), dpi=60
     )
     assert len(out["images"]) == 2
     assert {p.split("_")[-1] for p in out["saved_to"]} == {
-        "process.png", "economic.png"
+        "process.pdf", "economic.pdf"
     }
 
     with pytest.raises(ValueError, match="not IRR"):
@@ -214,7 +215,7 @@ def test_save_never_overwrites(tmp_path):
 
 def test_multi_figure_save_checks_every_name_first(tmp_path):
     name = m.load_example("h2_smr")["plant_name"]
-    m.run_monte_carlo(name, num_samples=300, random_seed=1)
+    m.run_monte_carlo(name, num_samples=100, random_seed=1)
     # "process" is written first, so a clash on "economic" must stop it too
     taken = tmp_path / "inputs_economic.png"
     taken.write_bytes(b"keep me")

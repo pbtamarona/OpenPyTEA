@@ -6,6 +6,12 @@ matplotlib.use("Agg")
 plt.rcParams["text.usetex"] = False
 
 
+@pytest.fixture(autouse=True)
+def close_figures():
+    yield
+    plt.close("all")
+
+
 @pytest.fixture
 def test_equipment():
     return [

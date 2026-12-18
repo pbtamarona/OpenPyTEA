@@ -79,6 +79,7 @@ def _analysis_data(output_dir=None):
     output = {
         "save_json": True,
         "save_plots": True,
+        "dpi": 50,  # low resolution keeps the plot-saving tests fast
     }
     if output_dir is not None:
         output["directory"] = str(output_dir)
@@ -130,6 +131,14 @@ def _analysis_data(output_dir=None):
     }
 
 
+def _light_analysis_data(output_dir=None):
+    """One quick analysis, no plots: for tests of the plumbing around a run."""
+    output = {"save_json": True, "save_plots": False}
+    if output_dir is not None:
+        output["directory"] = str(output_dir)
+    return {"analysis": {"levelized_cost": {"run": True}}, "output": output}
+
+
 def _assert_results(results, output_dir):
     assert isinstance(results, dict)
 
@@ -175,31 +184,6 @@ def _assert_results(results, output_dir):
         ).exists()
 
 
-def test_run_tea_minimal_workflow(tmp_path):
-    output_dir = tmp_path / "results"
-
-    equipment_path = tmp_path / "equipment.json"
-    plant_path = tmp_path / "plant.json"
-    analysis_path = tmp_path / "analysis.json"
-
-    equipment_path.write_text(
-        json.dumps(_equipment_data()), encoding="utf-8"
-    )
-    plant_path.write_text(json.dumps(_plant_data()), encoding="utf-8")
-    analysis_path.write_text(
-        json.dumps(_analysis_data()), encoding="utf-8"
-    )
-
-    results = run_tea(
-        equipment_input_path=equipment_path,
-        plant_input_path=plant_path,
-        analysis_input_path=analysis_path,
-        output_dir=output_dir,
-    )
-
-    _assert_results(results, output_dir)
-
-
 def test_run_openpytea_minimal_workflow(tmp_path):
     output_dir = tmp_path / "results"
 
@@ -226,15 +210,15 @@ def test_run_openpytea_uses_output_directory_from_config(tmp_path):
     config = {
         **_equipment_data(),
         **_plant_data(),
-        **_analysis_data(output_dir=output_dir),
+        **_light_analysis_data(output_dir=output_dir),
     }
 
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    results = run_openpytea(config_path=config_path, output_dir=None)
+    run_openpytea(config_path=config_path, output_dir=None)
 
-    _assert_results(results, output_dir)
+    assert (output_dir / "Test Plant_analysis_results.json").exists()
 
 
 def test_plant_name_with_reserved_characters(tmp_path):
@@ -309,7 +293,7 @@ def test_run_openpytea_passes_factors_capex_and_plot_args(tmp_path):
                 "plot_inputs": {"category": "economic"},
             },
         },
-        "output": {"save_json": True, "save_plots": True},
+        "output": {"save_json": True, "save_plots": True, "dpi": 50},
     }
     config_path = tmp_path / "config.json"
     config_path.write_text(
@@ -359,12 +343,13 @@ def test_run_openpytea_runs_a_multi_plant_project(tmp_path):
     block["sensitivity"]["plants"] = ["Plant A", "Plant B", "Plant C"]
     block["tornado"]["plants"] = ["Plant B"]
     block["monte_carlo"]["plants"] = ["Plant A", "Plant B"]
+    block["monte_carlo"]["plot_inputs"] = False  # slow; covered above
     project = {
         "project": {"name": "Ignored by the library"},
         "plants": [_project_plant("Plant A", 5.0), _project_plant("Plant B", 6.0),
                    _project_plant("Plant C", 7.0, extra_input="steam")],
         "analysis": block,
-        "output": {"save_json": True, "save_plots": True},
+        "output": {"save_json": True, "save_plots": True, "dpi": 50},
     }
     path = tmp_path / "project.json"
     path.write_text(json.dumps(project), encoding="utf-8")

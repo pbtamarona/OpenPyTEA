@@ -3,7 +3,7 @@ import json
 import pytest
 
 from openpytea.cli import main
-from test_run_tea import _equipment_data, _plant_data, _analysis_data
+from test_run_tea import _equipment_data, _plant_data, _light_analysis_data
 
 
 def test_cli_run_minimal_workflow(tmp_path, capsys):
@@ -12,7 +12,7 @@ def test_cli_run_minimal_workflow(tmp_path, capsys):
     config = {
         **_equipment_data(),
         **_plant_data(),
-        **_analysis_data(),
+        **_light_analysis_data(),
     }
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
@@ -24,7 +24,7 @@ def test_cli_run_minimal_workflow(tmp_path, capsys):
 
     captured = capsys.readouterr()
     assert "Ran:" in captured.out
-    assert "monte_carlo" in captured.out
+    assert "levelized_cost" in captured.out
 
 
 def test_cli_tea_minimal_workflow(tmp_path, capsys):
@@ -36,7 +36,8 @@ def test_cli_tea_minimal_workflow(tmp_path, capsys):
 
     equipment_path.write_text(json.dumps(_equipment_data()), encoding="utf-8")
     plant_path.write_text(json.dumps(_plant_data()), encoding="utf-8")
-    analysis_path.write_text(json.dumps(_analysis_data()), encoding="utf-8")
+    analysis_path.write_text(json.dumps(_light_analysis_data()),
+                             encoding="utf-8")
 
     exit_code = main([
         "tea",

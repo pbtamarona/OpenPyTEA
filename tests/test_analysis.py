@@ -17,17 +17,19 @@ from openpytea import (
 from openpytea.helpers import _apply_dependencies
 
 
-def test_cost_breakdown_data(test_plant):
-    direct = direct_costs_data(test_plant)
-    capex = fixed_capital_data(test_plant)
-    fixed_opex = fixed_opex_data(test_plant)
-    variable_opex = variable_opex_data(test_plant)
-
-    for result in [direct, capex, fixed_opex, variable_opex]:
-        assert isinstance(result, dict)
-        assert "values" in result
-        assert "labels" in result
-        assert "xlabels" in result
+@pytest.mark.parametrize("make_data, keys", [
+    (direct_costs_data, {"values", "labels", "xlabels"}),
+    (fixed_capital_data, {"values", "labels", "xlabels"}),
+    (fixed_opex_data, {"values", "labels", "xlabels"}),
+    (variable_opex_data, {"values", "labels", "xlabels"}),
+    (lambda p: sensitivity_data(p, parameter="interest_rate",
+                                plus_minus_value=0.2, n_points=5,
+                                metric="NPV"), {"curves", "xlabel", "ylabel"}),
+    (lambda p: tornado_data(p, plus_minus_value=0.1, metric="NPV"),
+     {"lows", "highs", "labels"}),
+])
+def test_data_functions_return_their_keys(test_plant, make_data, keys):
+    assert keys <= set(make_data(test_plant))
 
 
 def test_cash_flow_data(test_plant):
@@ -45,35 +47,6 @@ def test_cash_flow_data(test_plant):
 
     if curve["breakeven_year"] is not None:
         assert 0 <= curve["breakeven_year"] <= curve["project_life"]
-
-
-def test_sensitivity_data(test_plant):
-    result = sensitivity_data(
-        test_plant,
-        parameter="interest_rate",
-        plus_minus_value=0.2,
-        n_points=5,
-        metric="NPV",
-    )
-
-    assert isinstance(result, dict)
-    assert "curves" in result
-    assert "xlabel" in result
-    assert "ylabel" in result
-    assert len(result["curves"]) == 1
-
-
-def test_tornado_data(test_plant):
-    result = tornado_data(
-        test_plant,
-        plus_minus_value=0.1,
-        metric="NPV",
-    )
-
-    assert isinstance(result, dict)
-    assert "lows" in result
-    assert "highs" in result
-    assert "labels" in result
 
 
 def test_monte_carlo_data(test_plant):

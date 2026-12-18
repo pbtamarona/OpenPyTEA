@@ -1,5 +1,4 @@
 import pytest
-import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from openpytea import (
@@ -12,17 +11,21 @@ from openpytea import (
     plot_sensitivity,
     plot_tornado,
 )
-matplotlib.use("Agg")
-
-plt.rcParams["text.usetex"] = False
 
 
-def test_plot_stacked_bar_runs(test_plant):
-    data = direct_costs_data(test_plant)
-    fig, ax = plot_stacked_bar(data, show=False)
-
-    assert fig is not None
-    assert ax is not None
+@pytest.mark.parametrize("make_data, plot", [
+    (lambda p, _: direct_costs_data(p), plot_stacked_bar),
+    (lambda p, _: cash_flow_data(p), plot_cash_flow),
+    (lambda p, b: cash_flow_data([p, b]), plot_cash_flow),
+    (lambda p, _: sensitivity_data(p, parameter="interest_rate",
+                                   plus_minus_value=0.2, n_points=5,
+                                   metric="NPV"), plot_sensitivity),
+    (lambda p, _: tornado_data(p, plus_minus_value=0.1, metric="NPV"),
+     plot_tornado),
+])
+def test_plot_functions_run(test_plant, test_plant_b, make_data, plot):
+    fig, ax = plot(make_data(test_plant, test_plant_b), show=False)
+    assert ax in fig.axes
 
 
 def test_plot_stacked_bar_skips_all_zero_components():
@@ -36,48 +39,6 @@ def test_plot_stacked_bar_skips_all_zero_components():
     legend = [t.get_text() for t in ax.get_legend().get_texts()]
     assert legend == ["A", "Once"]  # nonzero in one bar is still shown
     plt.close(fig)
-
-
-def test_plot_cash_flow_runs(test_plant):
-    data = cash_flow_data(test_plant)
-    fig, ax = plot_cash_flow(data, show=False)
-
-    assert fig is not None
-    assert ax is not None
-
-
-def test_plot_cash_flow_multi_runs(test_plant, test_plant_b):
-    data = cash_flow_data([test_plant, test_plant_b])
-    fig, ax = plot_cash_flow(data, show=False)
-
-    assert fig is not None
-    assert ax is not None
-
-
-def test_plot_sensitivity_runs(test_plant):
-    data = sensitivity_data(
-        test_plant,
-        parameter="interest_rate",
-        plus_minus_value=0.2,
-        n_points=5,
-        metric="NPV",
-    )
-    fig, ax = plot_sensitivity(data, show=False)
-
-    assert fig is not None
-    assert ax is not None
-
-
-def test_plot_tornado_runs(test_plant):
-    data = tornado_data(
-        test_plant,
-        plus_minus_value=0.1,
-        metric="NPV",
-    )
-    fig, ax = plot_tornado(data, show=False)
-
-    assert fig is not None
-    assert ax is not None
 
 
 def test_plot_tornado_height_grows_with_factor_count(test_plant):
