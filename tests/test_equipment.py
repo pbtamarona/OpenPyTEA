@@ -248,6 +248,14 @@ def test_h2_compressor_size_is_in_hp():
     assert cost == pytest.approx(3.957e6, rel=1e-3)
 
 
+def test_steam_turbine_matches_kreutz_2005():
+    # Kreutz et al. (2005) Table 4: steam cycle USD 59.2M at 136 MWe (2002)
+    cost, _, year = CostCorrelationDB().evaluate(
+        "steam_turbine_kreutz_2002", 136)
+    assert year == 2002
+    assert cost == pytest.approx(59.2e6)
+
+
 @pytest.mark.parametrize(
     "old", ["Adsorption & membrane separation", "Gas separation", "CO2 capture"]
 )
