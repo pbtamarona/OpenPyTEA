@@ -368,7 +368,9 @@ def test_reversed_lognormal_rejects_bad_input(kwargs, match):
 def test_reversed_lognormal_in_monte_carlo(test_plant):
     unc = {"dist_id": 13, "std": 0.02, "min": 0.0, "max": 0.10}
     test_plant.variable_opex_inputs["electricity"]["price_uncertainty"] = unc
-    result = monte_carlo(test_plant, num_samples=2000, batch_size=2000)
+    # Seeded: unseeded, the mean check failed by chance in ~1% of runs
+    result = monte_carlo(test_plant, num_samples=2000, batch_size=2000,
+                         random_seed=1)
     price = np.asarray(result["inputs"]["Electricity price"])
     assert price.mean() == pytest.approx(0.08, abs=1e-3)  # baseline is the mean
     assert price.max() <= 0.10
